@@ -106,9 +106,16 @@ export default route(function (/* { store, ssrContext } */) {
   });
 
   Router.afterEach((to, from) => {
-    const toDisplay = to.name === 'profitability-display' || to.name === 'olimpub-display';
-    const fromLive = isEventLiveJoinRoute(from.name);
-    const toLive = isEventLiveJoinRoute(to.name);
+    const toDisplay =
+      to.name === 'profitability-display' ||
+      to.name === 'olimpub-display' ||
+      to.name === 'afterparty-display';
+    const apLive = (name: unknown) => {
+      const routeName = String(name || '');
+      return routeName === 'afterparty-dj' || routeName === 'afterparty-floor' || routeName === 'afterparty-display';
+    };
+    const fromLive = isEventLiveJoinRoute(from.name) || apLive(from.name);
+    const toLive = isEventLiveJoinRoute(to.name) || apLive(to.name);
     const sameEvent = String(to.params.id || '') === String(from.params.id || '');
     if (fromLive && (!toLive || !sameEvent) && !toDisplay) {
       disconnectEventLive();
@@ -117,12 +124,12 @@ export default route(function (/* { store, ssrContext } */) {
     void (async () => {
       const { useAuthStore } = await import('src/stores/auth');
       const authStore = useAuthStore();
-      if (toDisplay) return;
+      if (toDisplay || apLive(to.name)) return;
       if (!authStore.isAuthenticated) {
         disconnectEventLive();
         return;
       }
-      if (toLive && to.params.id) {
+      if (isEventLiveJoinRoute(to.name) && to.params.id) {
         try {
           const { resolveEventLiveJoin } = await import('src/utils/eventEnter');
           const join = resolveEventLiveJoin(String(to.params.id), null, to);

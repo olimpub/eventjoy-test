@@ -416,9 +416,12 @@ export const SIGNALR_LIVE_ACTIONS = [
   'Event.SetStatus',
   'EventUser.Apply',
   'EventUser.Remove',
+  'EventUser.PatchContact',
   'Pta.ReplaceDraw',
   'Pta.SeatFinal',
   'Pta.SetScoreCount',
+  'Pta.SetPlayerGrouping',
+  'Pta.SetSpecialPrizeWinner',
   'Pta.SetRoundStatus',
   'Pta.CloseRound',
   'Pta.PublishRound',
@@ -438,6 +441,10 @@ export const SIGNALR_LIVE_ACTIONS = [
   'Op.ResetRound',
   'Op.ResetExtra',
   'Op.PublishRound',
+  'Op.ShowLobby',
+  'Op.ShowInterlude',
+  'Op.ShowTopics',
+  'Op.ShowDraw',
   'Op.ShowLeaderboard',
   'Op.CastDisplay',
   'Op.SubmitAnswer',
@@ -458,6 +465,10 @@ export const SIGNALR_LIVE_ACTIONS = [
   'Op.StopExtraQuestion',
   'Op.SetPlayerFace',
   'Op.Presence',
+  'Ap.State',
+  'Ap.Setlist',
+  'Ap.Wish',
+  'Ap.Reaction',
 ] as const;
 
 export interface LiveChangeContext {
@@ -465,6 +476,10 @@ export interface LiveChangeContext {
   eventUserId?: number | null;
   /** Join role group: organizer / contributor / participant. */
   roleName?: SignalRLiveRole | null;
+  /** Fal: GET /pta/display. Adatlap: GET /event/userdata. A join szerepe dönt. */
+  ptaRefresh?: 'display' | 'userdata' | null;
+  /** Kiosk kijelző: X-Pta-Display-Token. Staff fal: a bejelentkezett session. */
+  useDisplayToken?: boolean;
 }
 
 function asArray(value: unknown): unknown[] {
@@ -477,12 +492,81 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 const OP_ACTION_BARE =
-  /^(SubmitAnswer|React|StartQuestion|StartClock|StartRound|StopQuestion|NextQuestion|ReopenQuestion|PauseQuestion|StartExtra|StopExtra|StartExtraQuestion|StopExtraQuestion|JoinTeam|LeaveTeam|ClearTeamMembers|DisconnectDisplays|ConnectionsChanged|MosaicBuzz|MosaicJudge|ShowLeaderboard|CastDisplay|CloseRound|ResetRound|ResetExtra|PublishRound|SetCurrent|AdjustTeam|Penalty|SetPlayerFace|Presence)$/i;
+  /^(SubmitAnswer|React|StartQuestion|StartClock|StartRound|StopQuestion|NextQuestion|ReopenQuestion|PauseQuestion|StartExtra|StopExtra|StartExtraQuestion|StopExtraQuestion|JoinTeam|LeaveTeam|ClearTeamMembers|DisconnectDisplays|ConnectionsChanged|MosaicBuzz|MosaicJudge|ShowLobby|ShowInterlude|ShowTopics|ShowDraw|ShowLeaderboard|CastDisplay|CloseRound|ResetRound|ResetExtra|PublishRound|SetCurrent|AdjustTeam|Penalty|SetPlayerFace|Presence)$/i;
 
 function asOpAction(action: string) {
   const text = String(action || '').trim();
   if (text.startsWith('Op.')) return text;
   return OP_ACTION_BARE.test(text) ? `Op.${text}` : text;
+}
+
+function firstPingValue(...values: unknown[]): unknown {
+  return values.find((value) => value != null && value !== '');
+}
+
+/** A hub aliasait kanonikus mezőre másolja. A régi kulcsok a bemeneten megmaradnak. */
+export function canonicalizeOpLivePayload(
+  body: Record<string, unknown>,
+  action: string
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...body };
+  const roundId = firstPingValue(next.RoundID, next.RoundId, next.roundId);
+  if (roundId != null) next.RoundID = roundId;
+  const eventQuestionId = firstPingValue(
+    next.EventQuestionID,
+    next.EventQuestionId,
+    next.QuestionId,
+    next.QuestionID
+  );
+  if (eventQuestionId != null) next.EventQuestionID = eventQuestionId;
+  const leftMs = firstPingValue(
+    next.RemainingMs,
+    next.remainingMs,
+    next.ClockLeftMs,
+    next.clockLeftMs,
+    next.LeftMs,
+    next.leftMs
+  );
+  if (leftMs != null) {
+    next.RemainingMs = leftMs;
+    next.ClockLeftMs = leftMs;
+  }
+  const displayAction =
+    action === 'Op.CastDisplay' ||
+    action === 'Op.ShowLobby' ||
+    action === 'Op.ShowInterlude' ||
+    action === 'Op.ShowTopics' ||
+    action === 'Op.ShowDraw' ||
+    action === 'Op.ShowLeaderboard';
+  const tipName = displayAction
+    ? firstPingValue(
+        next.MosaicTipName,
+        next.mosaicTipName,
+        next.TipName,
+        next.tipName,
+        next.Nickname,
+        next.nickname
+      )
+    : firstPingValue(next.MosaicTipName, next.mosaicTipName, next.TipName, next.tipName);
+  if (tipName != null) next.MosaicTipName = tipName;
+  const tipTeam = displayAction
+    ? firstPingValue(
+        next.MosaicTipTeam,
+        next.mosaicTipTeam,
+        next.TipTeam,
+        next.tipTeam,
+        next.TeamName,
+        next.teamName
+      )
+    : firstPingValue(next.MosaicTipTeam, next.mosaicTipTeam, next.TipTeam, next.tipTeam);
+  if (tipTeam != null) next.MosaicTipTeam = tipTeam;
+  const outIds = next.MosaicOutTeamIds ?? next.mosaicOutTeamIds;
+  if (outIds != null) next.MosaicOutTeamIds = outIds;
+  const winnerRound = firstPingValue(next.WinnerRoundID, next.WinnerRoundId, next.winnerRoundId);
+  if (winnerRound != null) next.WinnerRoundID = winnerRound;
+  const winnerTitle = firstPingValue(next.WinnerTitle, next.winnerTitle);
+  if (winnerTitle != null) next.WinnerTitle = winnerTitle;
+  return next;
 }
 
 export function notifyTicketScanSuccess() {
@@ -518,20 +602,18 @@ function eventHasPtaDraw(eventId: number): boolean {
 }
 
 /** SignalR ReplaceDraw gyakran ping / dump nélkül jön. A GET userdata a forrás. */
-function reloadPtaDrawFromUserdata(eventId: number, eventUserId: number): void {
+async function reloadPtaDrawFromUserdata(eventId: number, eventUserId: number): Promise<void> {
   const eventStore = useEventStore();
-  void (async () => {
-    try {
-      await eventStore.loadEventUserDataSheet(eventUserId);
-      if (eventHasPtaDraw(eventId)) return;
-      await new Promise<void>((resolve) => {
-        window.setTimeout(resolve, 400);
-      });
-      await eventStore.loadEventUserDataSheet(eventUserId);
-    } catch {
-      /* következő adatlap-nyitás GET-el */
-    }
-  })();
+  try {
+    await eventStore.loadEventUserDataSheet(eventUserId);
+    if (eventHasPtaDraw(eventId)) return;
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 400);
+    });
+    await eventStore.loadEventUserDataSheet(eventUserId);
+  } catch {
+    /* következő adatlap-nyitás GET-el */
+  }
 }
 
 function applyLivePtaReplaceDraw(eventId: number, payload: Record<string, unknown>) {
@@ -666,11 +748,11 @@ function applyLivePublishedSeat(eventId: number, payload: Record<string, unknown
   }
 }
 
-function applyLiveRoundStatusChange(
+async function applyLiveRoundStatusChange(
   eventId: number | null,
   payload: Record<string, unknown>,
   opts: { revealToPlayer: boolean; reloadSheet: boolean; context?: LiveChangeContext }
-): { roundId: number; toId: number | null } | null {
+): Promise<{ roundId: number; toId: number | null } | null> {
   const roundId = nullableNumericId(
     payload.EventRoundID ?? payload.eventRoundID ?? payload.RoundID ?? payload.roundID
   );
@@ -686,7 +768,7 @@ function applyLiveRoundStatusChange(
   if (opts.reloadSheet) {
     const sheetId = opts.context?.eventUserId;
     if (sheetId != null) {
-      void eventStore.loadEventUserDataSheet(sheetId).catch(() => undefined);
+      await eventStore.loadEventUserDataSheet(sheetId).catch(() => undefined);
     }
   }
   return { roundId, toId };
@@ -739,6 +821,32 @@ function payloadKeyList(payload: Record<string, unknown>): string {
   return Object.keys(payload).slice(0, 16).join(',');
 }
 
+function payloadText(payload: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+    const value = payload[key];
+    if (value == null) return '';
+    return String(value).trim();
+  }
+  return undefined;
+}
+
+/** A join sikerére kötött PTA frissítés: fal = display, adatlap = userdata. */
+async function refreshPtaLiveView(eventId: number, context?: LiveChangeContext): Promise<boolean> {
+  if (context?.ptaRefresh === 'display') {
+    const mod = await import('src/modules/profitability/ptaDisplayApi');
+    const data = await mod.fetchPtaDisplay(eventId, {
+      useDisplayToken: context.useDisplayToken === true,
+    });
+    useEventStore().applyPtaDisplayFeed(eventId, data);
+    return true;
+  }
+  const sheetId = context?.eventUserId ?? null;
+  if (sheetId == null) return false;
+  await useEventStore().loadEventUserDataSheet(sheetId, eventId);
+  return true;
+}
+
 function resolveLiveEventStatusId(payload: Record<string, unknown>): number | null {
   const direct = nullableNumericId(
     payload.ToStatusID ?? payload.toStatusID ?? payload.EventStatusID ?? payload.eventStatusID
@@ -758,12 +866,28 @@ function resolveLiveEventStatusId(payload: Record<string, unknown>): number | nu
   return findEventStatusIdByNameHints(useMasterDataStore().eventStatuses, [name]);
 }
 
+let liveChangeQueue: Promise<void> = Promise.resolve();
+
+/** A hub callbackje azonnal visszatér. A pingek a beérkezés sorrendjében futnak, az import() is megvárva. */
 export function applyLiveChange(
   actionHint: string,
   raw: unknown,
   fallbackEventId?: number | null,
   context?: LiveChangeContext
 ): void {
+  liveChangeQueue = liveChangeQueue.then(() =>
+    applyLiveChangeQueued(actionHint, raw, fallbackEventId, context).catch((err) => {
+      console.error('SignalR live change:', err);
+    })
+  );
+}
+
+async function applyLiveChangeQueued(
+  actionHint: string,
+  raw: unknown,
+  fallbackEventId?: number | null,
+  context?: LiveChangeContext
+): Promise<void> {
   const msg = parseChangeMessage(actionHint, raw, fallbackEventId);
   if (!msg) {
     recordSignalRInbound({
@@ -838,6 +962,39 @@ export function applyLiveChange(
     return;
   }
 
+  if (msg.Action === 'EventUser.PatchContact') {
+    const id = nullableNumericId(msg.Payload.EventUserID ?? msg.Payload.eventUserID);
+    if (id == null) {
+      inbound(false, 'skip missing EventUserID');
+      return;
+    }
+    const row =
+      eventStore.eventParticipants.find((item) => Number(item.id) === id) ||
+      eventStore.eventUsers.find((item) => Number(item.id) === id);
+    if (!row) {
+      inbound(false, `skip missing participant ${id}`);
+      return;
+    }
+    const lastName = payloadText(msg.Payload, ['LastName', 'lastName']);
+    const firstName = payloadText(msg.Payload, ['FirstName', 'firstName']);
+    const email = payloadText(msg.Payload, ['Email', 'email']);
+    const phone = payloadText(msg.Payload, ['Phone', 'phone']);
+    if (lastName == null && firstName == null && email == null && phone == null) {
+      inbound(false, 'skip missing contact fields');
+      return;
+    }
+    const existingPhone =
+      row.PhoneNumber == null || row.PhoneNumber === '' ? null : String(row.PhoneNumber);
+    eventStore.applyEventUserContact(id, {
+      LastName: lastName ?? String(row.LastName ?? ''),
+      FirstName: firstName ?? String(row.FirstName ?? ''),
+      EmailAddress: email ?? String(row.EmailAddress ?? ''),
+      PhoneNumber: phone === undefined ? existingPhone : phone || null,
+    });
+    inbound(true, `EventUserID=${id}`);
+    return;
+  }
+
   if (msg.Action === 'Pta.SetPlayerGrouping') {
     const eventUserId = nullableNumericId(msg.Payload.EventUserID ?? msg.Payload.eventUserID);
     if (eventId == null || eventUserId == null) {
@@ -862,6 +1019,39 @@ export function applyLiveChange(
     return;
   }
 
+  if (msg.Action === 'Pta.SetSpecialPrizeWinner') {
+    const kindRaw = String(msg.Payload.PrizeKind ?? msg.Payload.prizeKind ?? '')
+      .trim()
+      .toLowerCase();
+    const winnerId = nullableNumericId(
+      msg.Payload.WinnerEventPlayerID ?? msg.Payload.winnerEventPlayerID
+    );
+    const kind = kindRaw === 'surprise' || kindRaw === 'weighted' ? kindRaw : null;
+    if (eventId == null || kind == null || winnerId == null) {
+      inbound(false, `skip prize keys=${payloadKeyList(msg.Payload)}`);
+      return;
+    }
+    const patched = eventStore.rememberSpecialPrizeWinner(eventId, kind, winnerId);
+    const feed = eventStore.ptaDisplayFeed;
+    const feedIsSource =
+      context?.ptaRefresh === 'display' &&
+      feed != null &&
+      String(feed.eventId) === String(eventId) &&
+      feed.specialPrizes.length > 0;
+    const local = feedIsSource ? patched.feed : patched.prizes;
+    if (local) {
+      inbound(true, `prize=${kind} winner=${winnerId}`);
+      return;
+    }
+    try {
+      const refreshed = await refreshPtaLiveView(eventId, context);
+      inbound(refreshed, refreshed ? `refresh ${context?.ptaRefresh || 'userdata'}` : 'skip no local prize');
+    } catch {
+      inbound(false, 'pta refresh failed');
+    }
+    return;
+  }
+
   if (msg.Action === 'Pta.SetScoreCount') {
     const playerId = nullableNumericId(msg.Payload.EventPlayerID ?? msg.Payload.eventPlayerID);
     const raw = msg.Payload.ScoreCountFlg ?? msg.Payload.scoreCountFlg;
@@ -881,7 +1071,7 @@ export function applyLiveChange(
     }
     const sheetId = context?.eventUserId ?? null;
     if (sheetId != null) {
-      reloadPtaDrawFromUserdata(eventId, sheetId);
+      await reloadPtaDrawFromUserdata(eventId, sheetId);
       inbound(true, 'userdata GET after SeatFinal');
       return;
     }
@@ -896,7 +1086,7 @@ export function applyLiveChange(
     }
     const sheetId = context?.eventUserId ?? null;
     if (sheetId != null) {
-      reloadPtaDrawFromUserdata(eventId, sheetId);
+      await reloadPtaDrawFromUserdata(eventId, sheetId);
       inbound(true, 'userdata GET after ReplaceDraw');
       return;
     }
@@ -916,7 +1106,7 @@ export function applyLiveChange(
           ? 'publish'
           : ptaRoundStatusKind(statusName || '');
     const personalReveal = kind === 'publish' && hasPersonalPublishReveal(msg.Payload);
-    const applied = applyLiveRoundStatusChange(eventId, msg.Payload, {
+    const applied = await applyLiveRoundStatusChange(eventId, msg.Payload, {
       revealToPlayer: personalReveal,
       reloadSheet: personalReveal,
       context,
@@ -939,10 +1129,9 @@ export function applyLiveChange(
       return;
     }
     applyLiveDeskResults(eventId, msg.Payload);
+    const deskMod = await import('src/modules/profitability/ptaDisplayApi');
+    deskMod.emitPtaDeskDisplayDirty(eventId);
     inbound(true, `keys=${payloadKeyList(msg.Payload)}`);
-    void import('src/modules/profitability/ptaDisplayApi').then((mod) => {
-      mod.emitPtaDeskDisplayDirty(eventId);
-    });
     return;
   }
 
@@ -987,10 +1176,9 @@ export function applyLiveChange(
     }
     if (sName) patch.SName = sName;
     eventStore.applyEventRoundDeskPatch(eventId, roundDeskId, patch);
+    const deskMod = await import('src/modules/profitability/ptaDisplayApi');
+    deskMod.emitPtaDeskDisplayDirty(eventId);
     inbound(true, `desk=${roundDeskId}`);
-    void import('src/modules/profitability/ptaDisplayApi').then((mod) => {
-      mod.emitPtaDeskDisplayDirty(eventId);
-    });
     return;
   }
 
@@ -1006,13 +1194,20 @@ export function applyLiveChange(
   }
 
   if (msg.Action === 'Pta.ShowDisplay') {
-    void import('src/modules/profitability/ptaDisplayApi').then((mod) => {
-      mod.emitPtaShowDisplayPing(
-        { ...msg, ...msg.Payload },
-        eventId
-      );
-    });
+    const displayMod = await import('src/modules/profitability/ptaDisplayApi');
+    displayMod.emitPtaShowDisplayPing({ ...msg, ...msg.Payload }, eventId);
     inbound(true, `display ${String(msg.Payload.State ?? '')}`);
+    return;
+  }
+
+  if (String(actionHint).startsWith('Ap.')) {
+    if (eventId == null) {
+      inbound(false, 'skip missing EventID');
+      return;
+    }
+    const apMod = await import('src/stores/afterparty');
+    apMod.applyApLivePing(eventId, actionHint, raw);
+    inbound(true, `ap ping ${actionHint}`);
     return;
   }
 
@@ -1022,9 +1217,9 @@ export function applyLiveChange(
       inbound(false, 'skip missing EventID');
       return;
     }
-    void import('src/stores/olimpub').then((mod) => {
-      mod.useOlimpubStore().notePing(eventId, opAction, { ...msg, ...msg.Payload });
-    });
+    const opBody = canonicalizeOpLivePayload({ ...msg, ...msg.Payload }, opAction);
+    const opMod = await import('src/stores/olimpub');
+    opMod.useOlimpubStore().notePing(eventId, opAction, opBody);
     inbound(true, `op ping ${opAction}`);
     return;
   }

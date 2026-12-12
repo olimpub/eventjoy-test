@@ -234,6 +234,31 @@
             </q-btn>
             
           </template>
+
+          <q-btn
+            v-if="showAfterpartyDesk"
+            unelevated
+            class="w-full rounded-[16px] py-3.5"
+            style="background: rgba(14,165,233,0.16); color: white; border: 1px solid rgba(14,165,233,0.35);"
+            @click="openAfterpartyDesk"
+          >
+            <div class="flex items-center justify-center gap-3 w-full">
+              <q-icon name="sym_r_equalizer" size="20px" />
+              <span class="font-bold text-[14px] tracking-wide uppercase">Afterparty pult</span>
+            </div>
+          </q-btn>
+          <q-btn
+            v-if="showAfterpartyFloor"
+            unelevated
+            class="w-full rounded-[16px] py-3.5"
+            style="background: rgba(255,255,255,0.05); color: white; border: 1px solid rgba(255,255,255,0.1);"
+            @click="openAfterpartyFloor"
+          >
+            <div class="flex items-center justify-center gap-3 w-full">
+              <q-icon name="sym_r_smartphone" size="20px" />
+              <span class="font-bold text-[14px] tracking-wide uppercase">Afterparty a telefonon</span>
+            </div>
+          </q-btn>
         </div>
       </div>
 
@@ -516,6 +541,8 @@ import { isProfitabilityEventType } from 'src/modules/profitability/constants';
 import defaultCover from 'src/assets/eventjoy_icon_gradient.svg';
 import ptaCover from 'src/assets/PTA2_back.png';
 import {
+  afterpartyDeskPath,
+  afterpartyFloorPath,
   eventDatasheetKind,
   eventRoleEnterBlocked,
   eventRolePath,
@@ -555,6 +582,28 @@ function eventCoverUrl(row: Record<string, unknown> | null | undefined): string 
   const raw = String(row?.EventImageUrl || row?.CoverImageUrl || row?.ImageUrl || '').trim();
   if (!raw || raw === 'null' || raw === 'undefined') return '';
   return raw;
+}
+
+const afterpartyRoles = computed(() => eventStore.getEnterableRolesForEvent(route.params.id));
+const showAfterpartyDesk = computed(() =>
+  afterpartyRoles.value.some(
+    (role) => role.isOrganizer || eventDatasheetKind(role, route.params.id) === 'gamemaster'
+  )
+);
+const showAfterpartyFloor = computed(() =>
+  afterpartyRoles.value.some(
+    (role) => !role.isOrganizer && eventDatasheetKind(role, route.params.id) !== 'gamemaster'
+  )
+);
+
+function openAfterpartyDesk() {
+  const id = event.value?.id || route.params.id;
+  void router.push(afterpartyDeskPath(id));
+}
+
+function openAfterpartyFloor() {
+  const id = event.value?.id || route.params.id;
+  void router.push(afterpartyFloorPath(id));
 }
 
 function comingSoon(label: string, icon = 'sym_r_schedule') {

@@ -126,7 +126,9 @@ const showSubnav = computed(() => {
 });
 const backLink = computed(() => {
   const name = String(route.name || '');
-  if (name === 'sysadmin-kabalas') return { name: 'sysadmin-master', label: 'Mester adatok' };
+  if (name === 'sysadmin-kabalas' || name === 'sysadmin-zenetar') {
+    return { name: 'sysadmin-master', label: 'Mester adatok' };
+  }
   if (
     name === 'sysadmin-users' ||
     name === 'sysadmin-tickets' ||

@@ -11,6 +11,12 @@
         </span>
         <span class="manage-tile__label">Kabalák</span>
       </button>
+      <button type="button" class="manage-tile" @click="router.push({ name: 'sysadmin-zenetar' })">
+        <span class="manage-tile__icon">
+          <q-icon name="sym_r_music_note" size="26px" />
+        </span>
+        <span class="manage-tile__label">Zenetár</span>
+      </button>
     </div>
   </q-page>
 </template>

@@ -1,8 +1,10 @@
 import * as signalR from '@microsoft/signalr';
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { ref, readonly } from 'vue';
 import { api } from 'src/boot/axios';
 import { nullableNumericId } from 'src/utils/apiPayload';
-import { applyLiveChange, SIGNALR_LIVE_ACTIONS } from 'src/utils/eventChange';
+import { applyLiveChange, SIGNALR_LIVE_ACTIONS, type LiveChangeContext } from 'src/utils/eventChange';
 import type { SignalRLiveRole } from 'src/utils/eventRoleNav';
 import { isSignalRDebug, logSignalR, recordSignalRInbound } from 'src/utils/signalrDebug';
 import { isAxiosNetworkError, markNetworkFailure } from 'src/utils/networkStatus';
@@ -52,27 +54,31 @@ export interface EventLiveJoin {
   displayOnly?: boolean;
   /** Laptop /display: a szerep csoportok mellé */
   includeDisplayGroup?: boolean;
-  /** Olimpub: csak organizer | gamemaster | gamer | display. Nincs contributor / participant / user_*. */
+  /** Olimpub: egy kapcsolat vagy organizer, vagy gamemaster, vagy gamer (+ saját user), vagy display. */
   opChannels?: boolean;
-  /** Szervező a kvízmester képernyőn: organizer + gamemaster */
+  /** Régi hívók mezője. Olimpubon nem ad második csoportot. */
   includeGamemaster?: boolean;
   displayToken?: string | null;
+  /** Afterparty: egy kapcsolat, egy csoport (gamemaster | participant | display). */
+  apChannels?: boolean;
+  apRole?: 'dj' | 'audience' | 'display';
 }
 
 export function eventLiveGroupNames(join: EventLiveJoin): string[] {
-  if (join.displayOnly) {
+  if (join.displayOnly || join.displayToken || join.apRole === 'display') {
     return [`event_${join.eventId}_display`];
   }
+  if (join.apChannels) {
+    if (join.apRole === 'dj' || join.roleName === 'gamemaster') {
+      return [`event_${join.eventId}_gamemaster`];
+    }
+    return [`event_${join.eventId}_participant`];
+  }
   if (join.opChannels) {
-    const names: string[] = [];
-    if (join.roleName === 'organizer' || join.roleName === 'gamemaster' || join.roleName === 'gamer') {
-      names.push(`event_${join.eventId}_${join.roleName}`);
-    } else if (join.roleName === 'participant') {
-      names.push(`event_${join.eventId}_gamer`);
-    }
-    if (join.includeGamemaster && !names.includes(`event_${join.eventId}_gamemaster`)) {
-      names.push(`event_${join.eventId}_gamemaster`);
-    }
+    if (join.roleName === 'gamemaster') return [`event_${join.eventId}_gamemaster`];
+    if (join.roleName === 'organizer') return [`event_${join.eventId}_organizer`];
+    const names = [`event_${join.eventId}_gamer`];
+    if (join.eventUserId != null) names.push(`event_${join.eventId}_user_${join.eventUserId}`);
     return names;
   }
   const names = [`event_${join.eventId}_${join.roleName}`, `event_${join.eventId}_gamer`];
@@ -85,10 +91,33 @@ export function eventLiveGroupNames(join: EventLiveJoin): string[] {
   return names;
 }
 
+function groupsKey(join: EventLiveJoin): string {
+  return eventLiveGroupNames(join).slice().sort().join('|');
+}
+
+export interface EventLiveJoinedMeta {
+  stateVersion: number | null;
+  serverUtcNow: string;
+}
+
+function readJoinMeta(data: unknown): EventLiveJoinedMeta {
+  const rec = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  const nested =
+    rec.Data && typeof rec.Data === 'object' && !Array.isArray(rec.Data)
+      ? (rec.Data as Record<string, unknown>)
+      : rec;
+  const source = nested.StateVersion != null || nested.ServerUtcNow != null ? nested : rec;
+  const version = Number(source.StateVersion ?? source.stateVersion);
+  return {
+    stateVersion: Number.isFinite(version) ? version : null,
+    serverUtcNow: String(source.ServerUtcNow ?? source.serverUtcNow ?? ''),
+  };
+}
+
 function joinKey(join: EventLiveJoin): string {
   return `${join.eventId}:${join.roleName}:${join.eventUserId ?? ''}:${join.displayOnly ? 'tv' : ''}:${
     join.includeDisplayGroup ? 'wall' : ''
-  }:${join.opChannels ? 'op' : ''}:${join.includeGamemaster ? 'qm' : ''}`;
+  }:${join.opChannels ? 'op' : ''}:${join.apChannels ? `ap-${join.apRole || join.roleName}` : ''}:${join.includeGamemaster ? 'qm' : ''}`;
 }
 
 function isJoinRejected(data: unknown): boolean {
@@ -133,10 +162,12 @@ function authDeniedStatus(err: unknown): number | null {
   return status === 401 || status === 403 ? status : null;
 }
 
-const joinListeners = new Set<(join: EventLiveJoin) => void>();
+const joinListeners = new Set<(join: EventLiveJoin, meta?: EventLiveJoinedMeta) => void>();
 
 /** Minden sikeres csoport-join után (első, reconnect, ébredés, watchdog). A hub nem pótolja a kihagyott pinget. */
-export function onEventLiveJoined(listener: (join: EventLiveJoin) => void): () => void {
+export function onEventLiveJoined(
+  listener: (join: EventLiveJoin, meta?: EventLiveJoinedMeta) => void
+): () => void {
   joinListeners.add(listener);
   return () => {
     joinListeners.delete(listener);
@@ -270,9 +301,23 @@ class EventLiveService {
   private lastJoinAt = 0;
   private deniedJoinKey = '';
   private deniedAt = 0;
+  /** 403: ez a csoportlista nem próbálkozik újra, amíg a kért nevek nem változnak. */
+  private deniedGroups = '';
 
   get eventId(): number | null {
     return this.joinedEventId;
+  }
+
+  private liveChangeContext(): LiveChangeContext {
+    const join = this.desiredJoin;
+    const display = Boolean(join?.displayOnly || join?.displayToken || join?.includeDisplayGroup);
+    return {
+      eventId: join?.eventId ?? this.joinedEventId,
+      eventUserId: join?.eventUserId ?? null,
+      roleName: join?.roleName ?? null,
+      ptaRefresh: display ? 'display' : join?.eventUserId != null ? 'userdata' : null,
+      useDisplayToken: Boolean(join?.displayOnly || join?.displayToken),
+    };
   }
 
   private setJoined(join: EventLiveJoin | null) {
@@ -326,12 +371,14 @@ class EventLiveService {
     if (!this.connection || this.connection.state !== signalR.HubConnectionState.Connected) {
       throw lastError instanceof Error ? lastError : new Error('SignalR kapcsolat nem jött létre.');
     }
+    const wantedGroups = groupsKey(join);
     const alreadyJoined =
       this.joinedEventId === join.eventId &&
-      this.desiredJoin != null &&
-      joinKey(this.desiredJoin) === joinKey(join);
+      joinedGroupsRef.value.slice().sort().join('|') === wantedGroups &&
+      wantedGroups !== '';
     if (!forceJoin && alreadyJoined) return;
     if (this.stopRequested) return;
+    if (this.sameDeniedGroups(join)) return;
     await this.joinGroups(join);
   }
 
@@ -350,6 +397,9 @@ class EventLiveService {
     const connection = this.connection;
     this.connection = null;
     this.listenersBound = false;
+    if (connection) {
+      for (const action of [...SIGNALR_LIVE_ACTIONS, ...EXTRA_HUB_METHODS]) connection.off(action);
+    }
     if (!connection || connection.state === signalR.HubConnectionState.Disconnected) return;
     logSignalR('stop', { connectionId: connection.connectionId });
     const stopping = connection.stop().catch(() => undefined);
@@ -362,9 +412,14 @@ class EventLiveService {
   }
 
   /** Előtér / online: reconnect + csoport-join, akkor is ha a socket „élőnek” látszik. */
-  public async resumeFromForeground(): Promise<void> {
+  private sameDeniedGroups(join: EventLiveJoin): boolean {
+    return joinDeniedRef.value === 403 && this.deniedGroups !== '' && this.deniedGroups === groupsKey(join);
+  }
+
+  public async resumeFromForeground(options?: { fromNative?: boolean }): Promise<void> {
     if (this.stopRequested || !this.desiredJoin) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (this.sameDeniedGroups(this.desiredJoin)) return;
+    if (!options?.fromNative && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     try {
       await this.connectToEvent(this.desiredJoin, { forceJoin: true });
     } catch (err) {
@@ -376,6 +431,7 @@ class EventLiveService {
   public async resumeIfNeeded(): Promise<void> {
     if (this.stopRequested || !this.desiredJoin) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (this.sameDeniedGroups(this.desiredJoin)) return;
     if (
       this.deniedJoinKey &&
       this.deniedJoinKey === joinKey(this.desiredJoin) &&
@@ -410,7 +466,8 @@ class EventLiveService {
       throw new Error('SignalR leállítva.');
     }
     if (!this.connection) {
-      this.connection = new signalR.HubConnectionBuilder()
+      let built: signalR.HubConnection | null = null;
+      built = new signalR.HubConnectionBuilder()
         .withUrl(apiRootUrl(), {
           accessTokenFactory: () => accessToken(),
           // Azure Functions CORS does not send Allow-Credentials; the JS client
@@ -424,6 +481,7 @@ class EventLiveService {
         })
         .withHubProtocol(
           createDebugHubProtocol((target, args) => {
+            if (!built || this.connection !== built) return;
             logSignalR('wire', { target, args });
             if (KNOWN_HUB_METHODS.has(target)) return;
             recordSignalRInbound({
@@ -434,11 +492,7 @@ class EventLiveService {
               applied: false,
               note: 'unknown hub method — applying by payload Action',
             });
-            applyLiveChange(target, coalesceHubPayload(target, args), this.joinedEventId, {
-              eventId: this.desiredJoin?.eventId ?? this.joinedEventId,
-              eventUserId: this.desiredJoin?.eventUserId ?? null,
-              roleName: this.desiredJoin?.roleName ?? null,
-            });
+            applyLiveChange(target, coalesceHubPayload(target, args), this.joinedEventId, this.liveChangeContext());
           })
         )
         .withKeepAliveInterval(KEEP_ALIVE_MS)
@@ -446,6 +500,7 @@ class EventLiveService {
         .withAutomaticReconnect(infiniteReconnect)
         .configureLogging(isSignalRDebug() ? signalR.LogLevel.Trace : hubLogger)
         .build();
+      this.connection = built;
       this.bindListeners(this.connection);
     }
 
@@ -487,12 +542,9 @@ class EventLiveService {
     const methods = [...SIGNALR_LIVE_ACTIONS, ...EXTRA_HUB_METHODS];
     for (const action of methods) {
       connection.on(action, (...args: unknown[]) => {
+        if (this.connection !== connection) return;
         logSignalR(`hub ${action}`, args);
-        applyLiveChange(action, coalesceHubPayload(action, args), this.joinedEventId, {
-          eventId: this.desiredJoin?.eventId ?? this.joinedEventId,
-          eventUserId: this.desiredJoin?.eventUserId ?? null,
-          roleName: this.desiredJoin?.roleName ?? null,
-        });
+        applyLiveChange(action, coalesceHubPayload(action, args), this.joinedEventId, this.liveChangeContext());
       });
     }
 
@@ -529,12 +581,27 @@ class EventLiveService {
 
   private async joinGroups(join: EventLiveJoin): Promise<void> {
     const groupNames = eventLiveGroupNames(join);
-    if (join.opChannels) {
-      if (
-        !groupNames.length ||
-        groupNames.some((name) => !/^event_\d+_(organizer|gamemaster|gamer|display)$/.test(name))
-      ) {
-        throw new Error('SignalR join: az Olimpub csak organizer / gamemaster / gamer / display csoportot kérhet.');
+    const asksOrganizer = groupNames.some((name) => name.endsWith('_organizer'));
+    const asksGamemaster = groupNames.some((name) => name.endsWith('_gamemaster'));
+    if (asksOrganizer && asksGamemaster) {
+      throw new Error('SignalR join: egy kapcsolat nem kérheti egyszerre az organizer és a gamemaster csoportot.');
+    }
+    if (join.displayOnly || join.displayToken) {
+      if (groupNames.length !== 1 || !groupNames[0]?.endsWith('_display')) {
+        throw new Error('SignalR join: a kijelző token csak a display csoportot kérheti.');
+      }
+    } else if (join.apChannels) {
+      const allowed = groupNames.every((name) => /^event_\d+_(gamemaster|participant|display)$/.test(name));
+      if (groupNames.length !== 1 || !allowed) {
+        throw new Error('SignalR join: az Afterparty csak gamemaster, participant vagy display csoportot kérhet.');
+      }
+    } else if (join.opChannels) {
+      const allowed = groupNames.every(
+        (name) =>
+          /^event_\d+_(organizer|gamemaster|gamer|display)$/.test(name) || /^event_\d+_user_\d+$/.test(name)
+      );
+      if (!groupNames.length || !allowed) {
+        throw new Error('SignalR join: az Olimpub csak organizer, gamemaster, gamer, saját user vagy display csoportot kérhet.');
       }
     } else if (!join.displayOnly && (join.eventUserId == null || groupNames.length < 3)) {
       throw new Error('SignalR join: hiányzik a szerepkör, a gamer vagy a privát csoport (eventUserId).');
@@ -575,6 +642,10 @@ class EventLiveService {
         if (isJoinRejected(response.data)) {
           throw new Error('SignalR joinGroup elutasítva (invalid payload).');
         }
+        const joinMeta = readJoinMeta(response.data);
+        void import('src/stores/olimpub').then((mod) => {
+          mod.useOlimpubStore().noteJoinClock(join.eventId, joinMeta.stateVersion, joinMeta.serverUtcNow);
+        });
         if (!this.connectionStillHolds(connectionId)) {
           lastError = new Error('SignalR kapcsolat megszakadt a join közben.');
           this.setJoined(null);
@@ -584,9 +655,10 @@ class EventLiveService {
         this.setJoined(join);
         joinDeniedRef.value = null;
         this.deniedJoinKey = '';
+        this.deniedGroups = '';
         for (const listener of joinListeners) {
           try {
-            listener(join);
+            listener(join, joinMeta);
           } catch (err) {
             console.error('SignalR join listener hiba:', err);
           }
@@ -601,6 +673,7 @@ class EventLiveService {
           joinDeniedRef.value = denied;
           this.deniedJoinKey = joinKey(join);
           this.deniedAt = Date.now();
+          if (denied === 403) this.deniedGroups = groupsKey(join);
           throw err;
         }
         await delay(500 * (attempt + 1));
@@ -626,17 +699,16 @@ function installEventLiveResume() {
     if (document.visibilityState === 'hidden') return;
     void signalRService.resumeFromForeground();
   };
-  const onLeavePage = (event?: PageTransitionEvent) => {
-    if (event?.persisted) return;
-    signalRService.stopConnection();
-  };
   document.addEventListener('visibilitychange', onForeground);
   document.addEventListener('resume', onForeground);
   window.addEventListener('pageshow', onForeground);
   window.addEventListener('focus', onForeground);
   window.addEventListener('online', onForeground);
-  window.addEventListener('pagehide', onLeavePage);
-  window.addEventListener('beforeunload', () => onLeavePage());
+  if (Capacitor.isNativePlatform()) {
+    void App.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) void signalRService.resumeFromForeground({ fromNative: true });
+    });
+  }
   window.setInterval(() => {
     void signalRService.resumeIfNeeded();
   }, STALE_CHECK_MS);

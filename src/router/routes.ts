@@ -1,4 +1,5 @@
 import { RouteRecordRaw } from 'vue-router';
+import afterpartyRoutes from 'src/modules/afterparty/routes';
 import olimpubRoutes from 'src/modules/olimpub/routes';
 import profitabilityRoutes from 'src/modules/profitability/routes';
 import sysadminRoutes from 'src/modules/sysadmin/routes';
@@ -58,6 +59,8 @@ const routes: RouteRecordRaw[] = [
   ...profitabilityRoutes,
 
   ...olimpubRoutes,
+
+  ...afterpartyRoutes,
 
   ...sysadminRoutes,
 

@@ -41,6 +41,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import('./pages/KabalasPage.vue'),
       },
       {
+        path: 'data/zenetar',
+        name: 'sysadmin-zenetar',
+        component: () => import('./pages/ZenetarPage.vue'),
+      },
+      {
         path: 'soon/:section',
         name: 'sysadmin-soon',
         component: () => import('./pages/ComingSoonPage.vue'),

@@ -1,0 +1,462 @@
+import { defineStore } from 'pinia';
+import { nullableNumericId } from 'src/utils/apiPayload';
+import { useAuthStore } from 'src/stores/auth';
+import {
+  apChange,
+  createdTrackId,
+  fetchApCatalog,
+  fetchApEvent,
+  fetchApLookups,
+  fetchApPool,
+  importApCatalog,
+  uploadApTrackFile,
+  type ApCatalogImportRow,
+  type ApTrackUploadMeta,
+} from 'src/modules/afterparty/apApi';
+import {
+  asWishChange,
+  mapWithCounts,
+  mergePingBody,
+  patchItemCounts,
+  readSession,
+  readSetlistItem,
+  readWish,
+  sortWishes,
+  upsertWish,
+  versionJump,
+  type ReactionMaps,
+} from 'src/modules/afterparty/apState';
+import type {
+  ApCallerRole,
+  ApCatalogLookups,
+  ApCatalogSearchParams,
+  ApCatalogTrack,
+  ApPoolItem,
+  ApReactionValue,
+  ApSession,
+  ApSetlistItem,
+  ApWish,
+} from 'src/modules/afterparty/types';
+
+function myUserId(): number | null {
+  return useAuthStore().currentUserId;
+}
+
+function emptyMaps(): ReactionMaps {
+  return { reactionByItem: {}, wishVoteByItem: {}, pathByItem: {} };
+}
+
+export const useAfterpartyStore = defineStore('afterparty', {
+  state: () => ({
+    eventId: null as number | null,
+    callerRole: null as ApCallerRole | null,
+    session: null as ApSession | null,
+    nowPlaying: null as ApSetlistItem | null,
+    setlist: [] as ApSetlistItem[],
+    recentlyPlayed: [] as ApSetlistItem[],
+    pendingWishes: [] as ApWish[],
+    wishes: [] as ApWish[],
+    myWishCount: 0,
+    serverUtcNow: '',
+    stateVersion: 0,
+    versionReady: false,
+    loaded: false,
+    loading: false,
+    error: '',
+    reactionByItem: {} as Record<number, ApReactionValue | null>,
+    wishVoteByItem: {} as Record<number, boolean>,
+    voteByWish: {} as Record<number, boolean>,
+    resyncNonce: 0,
+    highlightWishId: null as number | null,
+    catalog: [] as ApCatalogTrack[],
+    catalogTotal: 0,
+    catalogLoading: false,
+    catalogLookups: null as ApCatalogLookups | null,
+    poolItems: [] as ApPoolItem[],
+    poolLoading: false,
+  }),
+
+  getters: {
+    status: (state) => state.session?.Status ?? null,
+    crossfadeSeconds: (state) => state.session?.CrossfadeSeconds ?? 6,
+    maps(state): ReactionMaps {
+      const pathByItem: Record<number, string> = {};
+      const rows = [state.nowPlaying, ...state.setlist, ...state.recentlyPlayed];
+      for (const row of rows) {
+        if (row?.LocalFilePath) pathByItem[row.Id] = row.LocalFilePath;
+      }
+      return {
+        reactionByItem: state.reactionByItem,
+        wishVoteByItem: state.wishVoteByItem,
+        pathByItem,
+      };
+    },
+  },
+
+  actions: {
+    reset(eventId: number | null) {
+      this.eventId = eventId;
+      this.callerRole = null;
+      this.session = null;
+      this.nowPlaying = null;
+      this.setlist = [];
+      this.recentlyPlayed = [];
+      this.pendingWishes = [];
+      this.wishes = [];
+      this.myWishCount = 0;
+      this.serverUtcNow = '';
+      this.stateVersion = 0;
+      this.versionReady = false;
+      this.loaded = false;
+      this.loading = false;
+      this.error = '';
+      this.reactionByItem = {};
+      this.wishVoteByItem = {};
+      this.voteByWish = {};
+      this.highlightWishId = null;
+      this.catalog = [];
+      this.catalogTotal = 0;
+      this.catalogLookups = null;
+      this.poolItems = [];
+    },
+
+    rememberItems(items: Array<ApSetlistItem | null>) {
+      for (const item of items) {
+        if (!item) continue;
+        this.reactionByItem[item.Id] = item.MyReaction;
+        this.wishVoteByItem[item.Id] = item.MyWishVote;
+      }
+    },
+
+    rememberWishes(items: ApWish[]) {
+      for (const wish of items) this.voteByWish[wish.Id] = wish.MyVote;
+    },
+
+    adoptSnapshot(snapshot: Awaited<ReturnType<typeof fetchApEvent>>) {
+      this.eventId = snapshot.EventId;
+      this.callerRole = snapshot.CallerRole;
+      this.session = snapshot.Session;
+      this.nowPlaying = snapshot.NowPlaying;
+      this.setlist = snapshot.Setlist;
+      this.recentlyPlayed = snapshot.RecentlyPlayed;
+      this.pendingWishes = sortWishes(snapshot.PendingWishes);
+      this.wishes = sortWishes(snapshot.Wishes);
+      this.myWishCount = snapshot.MyWishCount;
+      this.serverUtcNow = snapshot.ServerUtcNow;
+      this.reactionByItem = {};
+      this.wishVoteByItem = {};
+      this.voteByWish = {};
+      this.rememberItems([snapshot.NowPlaying, ...snapshot.Setlist, ...snapshot.RecentlyPlayed]);
+      this.rememberWishes([...snapshot.PendingWishes, ...snapshot.Wishes]);
+      const version = snapshot.StateVersion || snapshot.Session?.StateVersion || 0;
+      if (version) this.stateVersion = version;
+      this.versionReady = true;
+      this.loaded = true;
+      this.error = '';
+    },
+
+    async load(eventId: number, options?: { displayToken?: string | null; silent?: boolean }) {
+      if (this.eventId !== eventId) this.reset(eventId);
+      if (!options?.silent) this.loading = true;
+      try {
+        const snapshot = await fetchApEvent(eventId, { displayToken: options?.displayToken });
+        this.adoptSnapshot(snapshot);
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : 'Az afterparty nem tölthető be.';
+        this.loaded = true;
+        throw error;
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    noteVersion(next: number) {
+      if (!next) return;
+      if (!this.versionReady) {
+        this.stateVersion = next;
+        this.versionReady = true;
+        return;
+      }
+      if (next < this.stateVersion) return;
+      if (next === this.stateVersion) return;
+      const gap = versionJump(this.stateVersion, next);
+      this.stateVersion = next;
+      if (this.session) this.session = { ...this.session, StateVersion: next };
+      if (gap) this.resyncNonce += 1;
+    },
+
+    replaceSetlist(body: Record<string, unknown>, preserve: boolean) {
+      const maps = preserve ? this.maps : emptyMaps();
+      const role = this.callerRole;
+      const now =
+        body.NowPlaying == null ? null : readSetlistItem(body.NowPlaying, preserve ? maps : null, role);
+      const setlist = Array.isArray(body.Setlist)
+        ? body.Setlist.map((row) => readSetlistItem(row, preserve ? maps : null, role)).filter(
+            (row): row is ApSetlistItem => row != null
+          )
+        : this.setlist;
+      const recent = Array.isArray(body.RecentlyPlayed)
+        ? body.RecentlyPlayed.map((row) => readSetlistItem(row, preserve ? maps : null, role)).filter(
+            (row): row is ApSetlistItem => row != null
+          )
+        : this.recentlyPlayed;
+      if (hasList(body, 'NowPlaying')) this.nowPlaying = now;
+      if (Array.isArray(body.Setlist)) this.setlist = setlist;
+      if (Array.isArray(body.RecentlyPlayed)) this.recentlyPlayed = recent;
+      this.rememberItems([this.nowPlaying, ...this.setlist, ...this.recentlyPlayed]);
+    },
+
+    applyWishRow(change: ReturnType<typeof asWishChange>, wish: ApWish) {
+      const mine = myUserId();
+      if (change === 'Rejected') {
+        const existing =
+          this.pendingWishes.find((row) => row.Id === wish.Id) || this.wishes.find((row) => row.Id === wish.Id);
+        this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
+        this.wishes = this.wishes.filter((row) => row.Id !== wish.Id);
+        if (existing && mine != null && existing.RequestedByUserId === mine) {
+          this.myWishCount = Math.max(0, this.myWishCount - 1);
+        }
+        return;
+      }
+      if (change === 'Accepted') {
+        this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
+        if (wish.CanVote) this.wishes = upsertWish(this.wishes, wish);
+        else this.wishes = this.wishes.filter((row) => row.Id !== wish.Id);
+        this.voteByWish[wish.Id] = wish.MyVote;
+        return;
+      }
+      if (wish.Status === 'Pending') {
+        this.pendingWishes = upsertWish(this.pendingWishes, wish);
+        this.wishes = upsertWish(this.wishes, wish);
+      } else if (wish.CanVote) {
+        this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
+        this.wishes = upsertWish(this.wishes, wish);
+      } else {
+        this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
+        this.wishes = this.wishes.filter((row) => row.Id !== wish.Id);
+      }
+      this.voteByWish[wish.Id] = wish.MyVote;
+      this.patchWishVoteOnSetlist(wish.Id, wish.VoteCount);
+    },
+
+    patchWishVoteOnSetlist(wishId: number, voteCount: number) {
+      const paint = (item: ApSetlistItem | null) => {
+        if (!item || item.AcceptedFromWishId !== wishId) return item;
+        return { ...item, WishVoteCount: voteCount };
+      };
+      this.nowPlaying = paint(this.nowPlaying);
+      this.setlist = this.setlist.map((item) => paint(item) || item);
+      this.recentlyPlayed = this.recentlyPlayed.map((item) => paint(item) || item);
+    },
+
+    notePing(eventId: number, method: string, raw: unknown) {
+      if (this.eventId != null && this.eventId !== eventId) return;
+      const body = mergePingBody(raw);
+      const version = Number(body.StateVersion);
+      const hub = String(method || '');
+      if (hub === 'Ap.State') {
+        if (Number.isFinite(version) && this.versionReady && version < this.stateVersion) return;
+        const session = readSession(body.Session);
+        if (session) this.session = session;
+        if (Number.isFinite(version)) this.noteVersion(version);
+        return;
+      }
+      if (hub === 'Ap.Setlist') {
+        if (Number.isFinite(version) && this.versionReady && version < this.stateVersion) return;
+        this.replaceSetlist(body, true);
+        if (Number.isFinite(version)) this.noteVersion(version);
+        return;
+      }
+      if (hub === 'Ap.Wish') {
+        if (Number.isFinite(version) && this.versionReady && version < this.stateVersion) return;
+        const change = asWishChange(body.ChangeType);
+        const wish = readWish(body.Wish, this.voteByWish, this.callerRole);
+        if (change && wish) this.applyWishRow(change, wish);
+        if (Number.isFinite(version)) this.noteVersion(version);
+        return;
+      }
+      if (hub === 'Ap.Reaction') {
+        if (Number.isFinite(version) && this.versionReady && version < this.stateVersion) return;
+        const id = nullableNumericId(body.SetlistItemId);
+        const like = Number(body.LikeCount);
+        const dislike = Number(body.DislikeCount);
+        if (id != null && Number.isFinite(like) && Number.isFinite(dislike)) {
+          this.nowPlaying = patchItemCounts(this.nowPlaying, id, like, dislike);
+          this.setlist = mapWithCounts(this.setlist, id, like, dislike);
+          this.recentlyPlayed = mapWithCounts(this.recentlyPlayed, id, like, dislike);
+        }
+        if (Number.isFinite(version)) this.noteVersion(version);
+      }
+    },
+
+    paintReaction(setlistItemId: number, value: ApReactionValue | null) {
+      this.reactionByItem[setlistItemId] = value;
+      const paint = (item: ApSetlistItem | null) => {
+        if (!item || item.Id !== setlistItemId) return item;
+        return { ...item, MyReaction: value };
+      };
+      this.nowPlaying = paint(this.nowPlaying);
+      this.setlist = this.setlist.map((item) => paint(item) || item);
+      this.recentlyPlayed = this.recentlyPlayed.map((item) => paint(item) || item);
+    },
+
+    applyMutation(payload: Record<string, unknown>) {
+      const version = Number(payload.StateVersion);
+      const reactionId = nullableNumericId(payload.SetlistItemId);
+      if (reactionId != null && (payload.MyReaction !== undefined || payload.LikeCount != null)) {
+        const like = Number(payload.LikeCount);
+        const dislike = Number(payload.DislikeCount);
+        if (Number.isFinite(like) && Number.isFinite(dislike)) {
+          this.nowPlaying = patchItemCounts(this.nowPlaying, reactionId, like, dislike);
+          this.setlist = mapWithCounts(this.setlist, reactionId, like, dislike);
+          this.recentlyPlayed = mapWithCounts(this.recentlyPlayed, reactionId, like, dislike);
+        }
+        if (payload.MyReaction !== undefined) {
+          const value = payload.MyReaction == null || payload.MyReaction === 'Clear' ? null : payload.MyReaction;
+          this.paintReaction(
+            reactionId,
+            value === 'Like' || value === 'Dislike' ? value : null
+          );
+        }
+      }
+      const wishId = nullableNumericId(payload.WishId);
+      if (wishId != null && payload.MyVote !== undefined && payload.VoteCount != null) {
+        const myVote = Boolean(payload.MyVote);
+        const votes = Number(payload.VoteCount) || 0;
+        this.voteByWish[wishId] = myVote;
+        const paint = (row: ApWish) =>
+          row.Id === wishId ? { ...row, MyVote: myVote, VoteCount: votes } : row;
+        this.pendingWishes = sortWishes(this.pendingWishes.map(paint));
+        this.wishes = sortWishes(this.wishes.map(paint));
+        this.patchWishVoteOnSetlist(wishId, votes);
+      }
+      const created = readWish(payload.Wish, this.voteByWish, this.callerRole);
+      if (created) {
+        const before = this.wishes.some((row) => row.Id === created.Id);
+        this.applyWishRow('Created', created);
+        if (!before && myUserId() != null && created.RequestedByUserId === myUserId()) {
+          this.myWishCount += 1;
+        }
+      }
+      if (payload.Session) {
+        const session = readSession(payload.Session);
+        if (session) this.session = session;
+      }
+      if (Array.isArray(payload.Setlist) || payload.NowPlaying) this.replaceSetlist(payload, true);
+      if (Number.isFinite(version) && version > this.stateVersion) {
+        this.stateVersion = version;
+        this.versionReady = true;
+      }
+    },
+
+    async change(action: string, payload: Record<string, unknown>) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const result = await apChange(id, action, payload);
+      this.applyMutation(result);
+      return result;
+    },
+
+    async ensureCatalogLookups() {
+      if (this.catalogLookups) return this.catalogLookups;
+      this.catalogLookups = await fetchApLookups();
+      return this.catalogLookups;
+    },
+
+    async searchCatalog(params: ApCatalogSearchParams | string = {}) {
+      const id = this.eventId;
+      if (id == null) return;
+      const options: ApCatalogSearchParams =
+        typeof params === 'string' ? { q: params } : { take: 80, ...params };
+      this.catalogLoading = true;
+      try {
+        const page = await fetchApCatalog(id, options);
+        this.catalog = page.items;
+        this.catalogTotal = page.total;
+      } finally {
+        this.catalogLoading = false;
+      }
+    },
+
+    async loadPool() {
+      const id = this.eventId;
+      if (id == null) return;
+      this.poolLoading = true;
+      try {
+        this.poolItems = await fetchApPool(id);
+      } finally {
+        this.poolLoading = false;
+      }
+    },
+
+    markCatalogInPool(catalogTrackId: number, inPool: boolean) {
+      this.catalog = this.catalog.map((row) =>
+        row.Id === catalogTrackId ? { ...row, InEventPool: inPool } : row
+      );
+    },
+
+    async addCatalogToPool(catalogTrackId: number) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      await apChange(id, 'Ap.AddCatalogToPool', { CatalogTrackId: catalogTrackId });
+      this.markCatalogInPool(catalogTrackId, true);
+      await this.loadPool();
+    },
+
+    async removeFromPool(poolItemId: number, catalogTrackId?: number) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const result = await apChange(id, 'Ap.RemoveFromPool', { PoolItemId: poolItemId });
+      const removedCatalog = catalogTrackId ?? nullableNumericId(result.CatalogTrackId);
+      if (removedCatalog != null) this.markCatalogInPool(removedCatalog, false);
+      await this.loadPool();
+    },
+
+    async reorderPool(orderedPoolItemIds: number[]) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      await apChange(id, 'Ap.ReorderPool', { OrderedPoolItemIds: orderedPoolItemIds });
+      await this.loadPool();
+    },
+
+    async addPoolToSetlist(poolItemId: number) {
+      const result = await this.change('Ap.AddPoolToSetlist', { PoolItemId: poolItemId });
+      await this.loadPool();
+      return result;
+    },
+
+    async addCatalogToSetlist(catalogTrackId: number) {
+      return this.change('Ap.AddCatalogToSetlist', { CatalogTrackId: catalogTrackId });
+    },
+
+    async importCatalogRows(rows: ApCatalogImportRow[], mode: 'upsert' | 'skip' = 'upsert') {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const result = await importApCatalog(id, rows, mode);
+      return result;
+    },
+
+    async createAndAdd(payload: Record<string, unknown>) {
+      const created = await this.change('Ap.CreateTrack', payload);
+      const trackId = createdTrackId(created);
+      if (trackId == null) return created;
+      return this.change('Ap.AddTrackToSetlist', { TrackId: trackId });
+    },
+
+    async uploadLocalTrack(file: File, meta: ApTrackUploadMeta = {}) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const result = await uploadApTrackFile(id, file, meta);
+      this.applyMutation(result.envelope);
+      return result;
+    },
+  },
+});
+
+function hasList(body: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(body, key);
+}
+
+export function applyApLivePing(eventId: number, method: string, raw: unknown) {
+  useAfterpartyStore().notePing(eventId, method, raw);
+}

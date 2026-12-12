@@ -96,6 +96,14 @@ export function eventRoleQuery(role: EnterableEventRole | null): Record<string, 
   return query;
 }
 
+export function afterpartyDeskPath(eventId: string | number): string {
+  return `/event/${eventId}/afterparty`;
+}
+
+export function afterpartyFloorPath(eventId: string | number): string {
+  return `/event/${eventId}/afterparty/floor`;
+}
+
 export function eventOrganizerManagePath(
   eventId: string | number,
   eventTypeId?: number | null

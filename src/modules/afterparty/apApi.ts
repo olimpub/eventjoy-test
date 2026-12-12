@@ -1,0 +1,590 @@
+import axios from 'axios';
+import { Notify } from 'quasar';
+import { api } from 'src/boot/axios';
+import { putFileToSasUrl } from 'src/utils/eventMaterials';
+import {
+  nullableNumericId,
+  readApiReturnDescription,
+  readApiReturnValue,
+  readAxiosErrorMessage,
+  unwrapApiPayload,
+} from 'src/utils/apiPayload';
+import { isAxiosNetworkError } from 'src/utils/networkStatus';
+import {
+  asCallerRole,
+  asRecord,
+  readSession,
+  readSetlistItem,
+  readWish,
+} from './apState';
+import type {
+  ApCatalogLookupRow,
+  ApCatalogLookups,
+  ApCatalogSearchParams,
+  ApCatalogTrack,
+  ApEventSnapshot,
+  ApPoolItem,
+  ApSourceType,
+  ApTrack,
+  ApWish,
+} from './types';
+
+export const AP_TRACK_MAX_BYTES = 20 * 1024 * 1024;
+
+const AP_TRACK_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav']);
+
+export type ApTrackUploadMeta = {
+  title?: string;
+  artist?: string;
+  addToSetlist?: boolean;
+  onProgress?: (percent: number) => void;
+};
+
+function readApString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+export function validateApTrackFile(file: File): string | null {
+  if (!file.size) return 'Üres fájl nem tölthető fel.';
+  if (file.size > AP_TRACK_MAX_BYTES) return 'Maximum 20 MB méretű hangfájl tölthető fel.';
+  const type = (file.type || '').toLowerCase();
+  const byExt = /\.(mp3|wav)$/i.test(file.name);
+  if (!AP_TRACK_MIMES.has(type) && !byExt) return 'Csak MP3 vagy WAV fájl engedélyezett.';
+  return null;
+}
+
+export function resolveApTrackContentType(file: File): string {
+  const type = (file.type || '').toLowerCase();
+  if (type === 'audio/mp3') return 'audio/mpeg';
+  if (AP_TRACK_MIMES.has(type)) return type;
+  if (/\.wav$/i.test(file.name)) return 'audio/wav';
+  return 'audio/mpeg';
+}
+
+export function guessApTrackTitleFromFileName(fileName: string): string {
+  const base = String(fileName || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  return base || 'Névtelen szám';
+}
+
+export class ApDuplicateWishError extends Error {
+  existingWishId: number;
+
+  constructor(message: string, existingWishId: number) {
+    super(message);
+    this.name = 'ApDuplicateWishError';
+    this.existingWishId = existingWishId;
+  }
+}
+
+function toastAp(message: string) {
+  const text = message.trim();
+  if (!text) return;
+  Notify.create({
+    message: text,
+    color: 'dark',
+    textColor: 'red-4',
+    position: 'top',
+    timeout: 2800,
+    classes: 'border border-red-500/30 rounded-xl q-px-lg q-py-md font-bold text-[13px] mt-4',
+  });
+}
+
+function existingWishIdOf(data: unknown): number | null {
+  const payload = unwrapApiPayload(data);
+  return (
+    nullableNumericId(payload.ExistingWishId) ??
+    nullableNumericId(asRecord(payload.Result2).ExistingWishId)
+  );
+}
+
+function failAp(data: unknown, fallback: string): never {
+  const message = readApiReturnDescription(data) || fallback;
+  toastAp(message);
+  throw new Error(message);
+}
+
+export function readApEnvelope(data: unknown): Record<string, unknown> {
+  return unwrapApiPayload(data);
+}
+
+export async function fetchApEvent(
+  eventId: number,
+  options?: { displayToken?: string | null }
+): Promise<ApEventSnapshot> {
+  const headers: Record<string, string> = {};
+  const token = String(options?.displayToken || '').trim();
+  if (token) headers['X-Pta-Display-Token'] = token;
+  try {
+    const response = await api.get(`/ap/event/${eventId}`, {
+      headers,
+      skipErrorNotify: true,
+      skipAuth: Boolean(token) && !localStorage.getItem('token'),
+    });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'Az afterparty nem tölthető be.');
+    return snapshotFrom(readApEnvelope(response.data), eventId);
+  } catch (error) {
+    if (error instanceof Error && error.message && !('response' in error)) throw error;
+    const status = (error as { response?: { status?: number; data?: unknown } })?.response?.status;
+    const data = (error as { response?: { data?: unknown } })?.response?.data;
+    if (status === 409) {
+      const existing = existingWishIdOf(data);
+      if (existing != null) throw new ApDuplicateWishError(readApiReturnDescription(data), existing);
+    }
+    if (isAxiosNetworkError(error)) {
+      toastAp('Nem sikerült kapcsolódni a szerverhez.');
+      throw error;
+    }
+    const message = readAxiosErrorMessage(error, 'Az afterparty nem tölthető be.');
+    if (status !== 401) toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export async function fetchApTrackUploadUrl(
+  eventId: number,
+  file: File
+): Promise<{ mediaKey: string; sasUrl: string; blobUrl: string }> {
+  const contentType = resolveApTrackContentType(file);
+  try {
+    const response = await api.get('/ap/tracks/upload-url', {
+      params: {
+        eventId,
+        fileName: file.name,
+        contentType,
+        sizeInBytes: file.size,
+      },
+      skipErrorNotify: true,
+    });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A feltöltési URL nem kérhető.');
+    const payload = readApEnvelope(response.data);
+    const mediaKey = readApString(payload.MediaKey, payload.mediaKey);
+    const sasUrl = readApString(payload.SasUrl, payload.sasUrl, payload.SASUrl);
+    const blobUrl = readApString(payload.BlobUrl, payload.blobUrl);
+    if (!mediaKey || !sasUrl || !blobUrl) throw new Error('A feltöltési URL hiányos.');
+    return { mediaKey, sasUrl, blobUrl };
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A feltöltési URL nem kérhető.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+async function putApTrackToSas(sasUrl: string, file: File, onProgress?: (percent: number) => void): Promise<void> {
+  const contentType = resolveApTrackContentType(file);
+  const body =
+    file.type === contentType
+      ? file
+      : new File([file], file.name, { type: contentType, lastModified: file.lastModified });
+  if (!onProgress) {
+    await putFileToSasUrl(sasUrl, body);
+    return;
+  }
+  await axios.put(sasUrl, body, {
+    headers: {
+      'Content-Type': contentType || 'application/octet-stream',
+      'x-ms-blob-type': 'BlockBlob',
+    },
+    onUploadProgress: (event) => {
+      const total = event.total || file.size || 0;
+      if (!total) return;
+      onProgress(Math.min(100, Math.round((event.loaded / total) * 100)));
+    },
+  });
+}
+
+export async function uploadApTrackFile(
+  eventId: number,
+  file: File,
+  meta: ApTrackUploadMeta = {}
+): Promise<{ trackId: number | null; blobUrl: string; envelope: Record<string, unknown> }> {
+  const invalid = validateApTrackFile(file);
+  if (invalid) {
+    toastAp(invalid);
+    throw new Error(invalid);
+  }
+  const urls = await fetchApTrackUploadUrl(eventId, file);
+  try {
+    meta.onProgress?.(0);
+    await putApTrackToSas(urls.sasUrl, file, meta.onProgress);
+    meta.onProgress?.(100);
+  } catch (error) {
+    const message = readAxiosErrorMessage(error, 'A fájl feltöltése sikertelen.');
+    toastAp(message);
+    throw new Error(message);
+  }
+
+  const title = String(meta.title || '').trim() || guessApTrackTitleFromFileName(file.name);
+  const artist = String(meta.artist || '').trim() || undefined;
+  let envelope = await apChange(eventId, 'Ap.CreateTrack', {
+    Title: title,
+    Artist: artist,
+    SourceType: 'Local',
+    LocalFilePath: urls.blobUrl,
+  });
+  const trackId = createdTrackId(envelope);
+  if (meta.addToSetlist !== false && trackId != null) {
+    envelope = await apChange(eventId, 'Ap.AddTrackToSetlist', { TrackId: trackId });
+  }
+  return { trackId, blobUrl: urls.blobUrl, envelope };
+}
+
+let apLookupsCache: ApCatalogLookups | null = null;
+
+function readCatalogLookupRow(raw: unknown): ApCatalogLookupRow | null {
+  const rec = asRecord(raw);
+  const code = readApString(rec.Code);
+  if (!code) return null;
+  return {
+    Code: code,
+    LabelHu: readApString(rec.LabelHu) || code,
+    SortOrder: Number(rec.SortOrder) || 0,
+  };
+}
+
+export function readCatalogTrack(raw: unknown): ApCatalogTrack | null {
+  const rec = asRecord(raw);
+  const id = nullableNumericId(rec.Id);
+  if (id == null) return null;
+  const row: ApCatalogTrack = {
+    Id: id,
+    Artist: readApString(rec.Artist) || 'Ismeretlen',
+    Title: readApString(rec.Title) || 'Névtelen',
+    IsHungarian: Boolean(rec.IsHungarian),
+    EraCode: readApString(rec.EraCode),
+    EraLabelHu: readApString(rec.EraLabelHu),
+    GenreCode: readApString(rec.GenreCode),
+    GenreLabelHu: readApString(rec.GenreLabelHu),
+  };
+  if (Object.prototype.hasOwnProperty.call(rec, 'PopularityScore')) {
+    const pop = rec.PopularityScore;
+    row.PopularityScore =
+      pop === null || pop === undefined || pop === '' ? null : Math.min(100, Math.max(0, Number(pop)));
+  }
+  if (Object.prototype.hasOwnProperty.call(rec, 'SourceFileName')) {
+    const file = rec.SourceFileName;
+    row.SourceFileName =
+      file === null || file === undefined ? null : readApString(file) || null;
+  } else {
+    const altFile = readApString(rec.FileName);
+    if (altFile) row.SourceFileName = altFile;
+  }
+  if (typeof rec.InEventPool === 'boolean') row.InEventPool = rec.InEventPool;
+  if (Object.prototype.hasOwnProperty.call(rec, 'MediaBlobUrl')) {
+    const blob = rec.MediaBlobUrl;
+    row.MediaBlobUrl = blob === null || blob === undefined ? null : readApString(blob) || null;
+  }
+  return row;
+}
+
+function readPoolItem(raw: unknown): ApPoolItem | null {
+  const rec = asRecord(raw);
+  const poolId = nullableNumericId(rec.PoolId);
+  const catalogTrackId = nullableNumericId(rec.CatalogTrackId);
+  if (poolId == null || catalogTrackId == null) return null;
+  return {
+    PoolId: poolId,
+    CatalogTrackId: catalogTrackId,
+    Artist: readApString(rec.Artist) || 'Ismeretlen',
+    Title: readApString(rec.Title) || 'Névtelen',
+    IsHungarian: Boolean(rec.IsHungarian),
+    EraCode: readApString(rec.EraCode),
+    EraLabelHu: readApString(rec.EraLabelHu),
+    GenreCode: readApString(rec.GenreCode),
+    GenreLabelHu: readApString(rec.GenreLabelHu),
+    SortOrder: Number(rec.SortOrder) || 0,
+    Notes: readApString(rec.Notes) || null,
+    CreatedAt: String(rec.CreatedAt || ''),
+    InSetlist: Boolean(rec.InSetlist),
+  };
+}
+
+export async function fetchApLookups(options?: { refresh?: boolean }): Promise<ApCatalogLookups> {
+  if (apLookupsCache && !options?.refresh) return apLookupsCache;
+  try {
+    const response = await api.get('/ap/catalog/lookups', { skipErrorNotify: true, skipAuth: true });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A katalógus törzsadat nem tölthető be.');
+    const payload = readApEnvelope(response.data);
+    const eras = Array.isArray(payload.Eras)
+      ? payload.Eras.map(readCatalogLookupRow).filter((row): row is ApCatalogLookupRow => row != null)
+      : [];
+    const genres = Array.isArray(payload.Genres)
+      ? payload.Genres.map(readCatalogLookupRow).filter((row): row is ApCatalogLookupRow => row != null)
+      : [];
+    apLookupsCache = { Eras: eras, Genres: genres };
+    return apLookupsCache;
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A katalógus törzsadat nem tölthető be.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export async function fetchApCatalog(
+  eventId: number,
+  params: ApCatalogSearchParams = {}
+): Promise<{ total: number; items: ApCatalogTrack[] }> {
+  const query: Record<string, string | number> = { eventId };
+  const q = String(params.q || '').trim();
+  if (q) query.q = q;
+  if (params.era) query.era = params.era;
+  if (params.genre) query.genre = params.genre;
+  if (params.hungarian === true) query.hungarian = 'true';
+  else if (params.hungarian === false) query.hungarian = 'false';
+  if (params.sort) query.sort = params.sort;
+  if (params.skip != null) query.skip = params.skip;
+  if (params.take != null) query.take = params.take;
+  try {
+    const response = await api.get('/ap/catalog', { params: query, skipErrorNotify: true });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A zenei könyvtár nem tölthető be.');
+    const payload = readApEnvelope(response.data);
+    const total = Number(payload.Total) || 0;
+    const items = Array.isArray(payload.Items)
+      ? payload.Items.map(readCatalogTrack).filter((row): row is ApCatalogTrack => row != null)
+      : [];
+    return { total, items };
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A zenei könyvtár nem tölthető be.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export type ApCatalogPlaybackHint = {
+  CatalogTrackId: number;
+  SourceType: ApSourceType;
+  LocalFilePath: string | null;
+  MediaBlobUrl: string | null;
+  YouTubeVideoId: string | null;
+  FromCache: boolean;
+};
+
+export async function fetchApCatalogPlaybackHint(
+  catalogTrackId: number,
+  eventId?: number,
+  options?: { quiet?: boolean }
+): Promise<ApCatalogPlaybackHint | null> {
+  const id = nullableNumericId(catalogTrackId);
+  if (id == null) return null;
+  const params: Record<string, number> = {};
+  const eid = nullableNumericId(eventId);
+  if (eid != null) params.eventId = eid;
+  try {
+    const response = await api.get(`/ap/catalog/${id}/playback-hint`, {
+      params,
+      skipErrorNotify: true,
+    });
+    if (readApiReturnValue(response.data) < 0) {
+      if (options?.quiet) return null;
+      failAp(response.data, 'A lejátszási tipp nem kérhető.');
+    }
+    const payload = readApEnvelope(response.data);
+    const hint = asRecord(payload.Result2);
+    const catalogId = nullableNumericId(hint.CatalogTrackId) ?? id;
+    const source = String(hint.SourceType || 'Text');
+    const sourceType: ApSourceType =
+      source === 'YouTube' || source === 'Local' || source === 'Spotify' ? source : 'Text';
+    const mediaBlobUrl = readApString(hint.MediaBlobUrl) || null;
+    const localFilePath =
+      readApString(hint.LocalFilePath) || (sourceType === 'Local' ? mediaBlobUrl : null);
+    return {
+      CatalogTrackId: catalogId,
+      SourceType: sourceType,
+      LocalFilePath: localFilePath,
+      MediaBlobUrl: mediaBlobUrl ?? (sourceType === 'Local' ? localFilePath : null),
+      YouTubeVideoId: readApString(hint.YouTubeVideoId) || null,
+      FromCache: Boolean(hint.FromCache),
+    };
+  } catch (error) {
+    if (options?.quiet) return null;
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A lejátszási tipp nem kérhető.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export async function fetchApPool(eventId: number): Promise<ApPoolItem[]> {
+  try {
+    const response = await api.get(`/ap/event/${eventId}/pool`, { skipErrorNotify: true });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'Az esemény pool nem tölthető be.');
+    const payload = readApEnvelope(response.data);
+    const items = Array.isArray(payload.Items)
+      ? payload.Items.map(readPoolItem).filter((row): row is ApPoolItem => row != null)
+      : [];
+    return items.sort((a, b) => a.SortOrder - b.SortOrder || a.PoolId - b.PoolId);
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'Az esemény pool nem tölthető be.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export type ApCatalogImportRow = {
+  Artist: string;
+  Title: string;
+  IsHungarian?: boolean | string | number;
+  Era?: string;
+  Genre?: string;
+  Popularity?: number | null;
+  PopularityScore?: number | null;
+  FileName?: string | null;
+  SourceFileName?: string | null;
+};
+
+export async function importApCatalog(
+  eventId: number,
+  rows: ApCatalogImportRow[],
+  mode: 'upsert' | 'skip' = 'upsert'
+): Promise<{ imported: number; skipped: number; errors: string[] }> {
+  const envelope = await apChange(eventId, 'Ap.ImportCatalog', { Rows: rows, Mode: mode });
+  const nested = asRecord(envelope.Result2);
+  const imported = Number(envelope.Imported ?? nested.Imported) || 0;
+  const skipped = Number(envelope.Skipped ?? nested.Skipped) || 0;
+  const rawErrors = envelope.Errors ?? nested.Errors;
+  const errors = Array.isArray(rawErrors) ? rawErrors.map((row) => String(row)) : [];
+  return { imported, skipped, errors };
+}
+
+export async function fetchApTracks(eventId: number, query?: string, sourceType?: string): Promise<ApTrack[]> {
+  const params: Record<string, string> = {};
+  const q = String(query || '').trim();
+  if (q) params.q = q;
+  if (sourceType) params.sourceType = sourceType;
+  try {
+    const response = await api.get(`/ap/tracks/${eventId}`, { params, skipErrorNotify: true });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A katalógus nem tölthető be.');
+    const payload = readApEnvelope(response.data);
+    const rows = Array.isArray(payload.Tracks) ? payload.Tracks : [];
+    return rows
+      .map((row) => readTrack(row))
+      .filter((row): row is ApTrack => row != null);
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A katalógus nem tölthető be.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export async function apChange(
+  eventId: number,
+  action: string,
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  try {
+    const response = await api.post(
+      '/ap/session/change',
+      { EventID: eventId, Action: action, Payload: payload },
+      { skipErrorNotify: true }
+    );
+    if (readApiReturnValue(response.data) < 0) {
+      const existing = existingWishIdOf(response.data);
+      const message = readApiReturnDescription(response.data) || 'A művelet sikertelen.';
+      if (existing != null) throw new ApDuplicateWishError(message, existing);
+      failAp(response.data, message);
+    }
+    return readApEnvelope(response.data);
+  } catch (error) {
+    if (error instanceof ApDuplicateWishError) throw error;
+    if (error instanceof Error && !('response' in error) && error.message) throw error;
+    const data = (error as { response?: { data?: unknown } })?.response?.data;
+    const existing = existingWishIdOf(data);
+    const message = readAxiosErrorMessage(error, 'A művelet sikertelen.');
+    if (existing != null) throw new ApDuplicateWishError(message, existing);
+    if (isAxiosNetworkError(error)) {
+      toastAp('Nem sikerült kapcsolódni a szerverhez.');
+      throw error;
+    }
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+function readTrack(raw: unknown): ApTrack | null {
+  const rec = asRecord(raw);
+  const id = nullableNumericId(rec.Id);
+  if (id == null) return null;
+  const item = readSetlistItem(
+    {
+      ...rec,
+      Status: 'Queued',
+      LikeCount: 0,
+      DislikeCount: 0,
+      Locked: false,
+      SortOrder: 0,
+    },
+    null,
+    'dj'
+  );
+  if (!item) return null;
+  return {
+    Id: id,
+    EventId: nullableNumericId(rec.EventId),
+    Title: item.Title,
+    Artist: item.Artist,
+    Bpm: item.Bpm ?? null,
+    Genre: item.Genre ?? null,
+    Era: item.Era ?? null,
+    EnergyScore: item.EnergyScore ?? null,
+    SourceType: item.SourceType,
+    LocalFilePath: item.LocalFilePath,
+    SpotifyTrackId: item.SpotifyTrackId,
+    YouTubeVideoId: item.YouTubeVideoId,
+    DurationSeconds: item.DurationSeconds ?? null,
+    CreatedAt: String(rec.CreatedAt || ''),
+  };
+}
+
+function snapshotFrom(payload: Record<string, unknown>, eventId: number): ApEventSnapshot {
+  const role = asCallerRole(payload.CallerRole);
+  const session = payload.Session == null ? null : readSession(payload.Session);
+  const setlist = readItems(payload.Setlist, null, role);
+  const recently = readItems(payload.RecentlyPlayed, null, role);
+  const now = payload.NowPlaying == null ? null : readSetlistItem(payload.NowPlaying, null, role);
+  const wishes = readWishes(payload.Wishes, {}, role);
+  const pending = readWishes(payload.PendingWishes, {}, role);
+  return {
+    ServerUtcNow: String(payload.ServerUtcNow || ''),
+    EventId: nullableNumericId(payload.EventId) ?? eventId,
+    CallerRole: role,
+    Session: session,
+    NowPlaying: now,
+    Setlist: setlist,
+    RecentlyPlayed: recently,
+    PendingWishes: pending,
+    Wishes: wishes,
+    MyWishCount: Number(payload.MyWishCount) || 0,
+    StateVersion: session?.StateVersion || 0,
+  };
+}
+
+function readItems(raw: unknown, maps: null, role: ApEventSnapshot['CallerRole']): ApEventSnapshot['Setlist'] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((row) => readSetlistItem(row, maps, role))
+    .filter((row): row is NonNullable<typeof row> => row != null);
+}
+
+function readWishes(raw: unknown, votes: Record<number, boolean>, role: ApEventSnapshot['CallerRole']): ApWish[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((row) => readWish(row, votes, role))
+    .filter((row): row is ApWish => row != null);
+}
+
+export function createdTrackId(payload: Record<string, unknown>): number | null {
+  const nested = asRecord(payload.Track);
+  return (
+    nullableNumericId(payload.TrackId) ??
+    nullableNumericId(payload.Id) ??
+    nullableNumericId(nested.Id) ??
+    nullableNumericId(nested.TrackId)
+  );
+}

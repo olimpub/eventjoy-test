@@ -37,6 +37,14 @@ import type {
 import { TICKET_STATUS_OPTIONS, isClosedTicketStatus, USER_STATUS_OPTIONS } from './types';
 import { decodeDisplayText } from 'src/utils/appVersions';
 import { compressOpQuestionImage, opMediaKindOfFile, validateOpMediaFile } from 'src/modules/olimpub/opMedia';
+import { readCatalogTrack } from 'src/modules/afterparty/apApi';
+import type {
+  ApCatalogImportRow,
+  ApCatalogLookupRow,
+  ApCatalogLookups,
+  ApCatalogSearchParams,
+  ApCatalogTrack,
+} from 'src/modules/afterparty/types';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -798,5 +806,85 @@ export async function uploadSysadminKabalaImage(
     blobUrl,
     mime: stored.type || 'image/webp',
     sizeInBytes: stored.size,
+  };
+}
+
+function readApCatalogLookupRow(raw: unknown): ApCatalogLookupRow | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const code = readString(rec.Code, rec.code);
+  if (!code) return null;
+  return {
+    Code: code,
+    LabelHu: readString(rec.LabelHu, rec.labelHu) || code,
+    SortOrder: readCount(rec.SortOrder, rec.sortOrder),
+  };
+}
+
+function formatApImportErrors(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((row) => {
+    if (typeof row === 'string') return row;
+    const rec = asRecord(row);
+    if (!rec) return String(row);
+    const err = readString(rec.Error, rec.error);
+    const artist = readString(rec.Artist, rec.artist);
+    const title = readString(rec.Title, rec.title);
+    if (artist && title && err) return `${artist} – ${title}: ${err}`;
+    return err || readString(rec.ReturnDescription) || JSON.stringify(rec);
+  });
+}
+
+export async function fetchSysadminApCatalog(
+  params: ApCatalogSearchParams = {}
+): Promise<{ total: number; items: ApCatalogTrack[] }> {
+  const query: Record<string, string | number> = {};
+  const q = String(params.q || '').trim();
+  if (q) query.q = q;
+  if (params.era) query.era = params.era;
+  if (params.genre) query.genre = params.genre;
+  if (params.hungarian === true) query.hungarian = 'true';
+  else if (params.hungarian === false) query.hungarian = 'false';
+  if (params.sort) query.sort = params.sort;
+  query.skip = params.skip ?? 0;
+  query.take = params.take ?? 50;
+  const response = await api.get('/sysadmin/ap/catalog', { params: query });
+  throwIfApiFailed(response.data, 'A zenetár nem tölthető be.');
+  const payload = unwrapApiPayload(response.data);
+  const nested = asRecord(payload.Data ?? payload.data) ?? payload;
+  const total = readCount(nested.Total, nested.total);
+  const list = nested.Items ?? nested.items;
+  const items = Array.isArray(list)
+    ? list.map(readCatalogTrack).filter((row): row is ApCatalogTrack => row != null)
+    : [];
+  return { total, items };
+}
+
+export async function fetchSysadminApCatalogLookups(): Promise<ApCatalogLookups> {
+  const response = await api.get('/sysadmin/ap/catalog/lookups');
+  throwIfApiFailed(response.data, 'A zenetár törzsadat nem tölthető be.');
+  const payload = unwrapApiPayload(response.data);
+  const nested = asRecord(payload.Data ?? payload.data) ?? payload;
+  const eras = Array.isArray(nested.Eras)
+    ? nested.Eras.map(readApCatalogLookupRow).filter((row): row is ApCatalogLookupRow => row != null)
+    : [];
+  const genres = Array.isArray(nested.Genres)
+    ? nested.Genres.map(readApCatalogLookupRow).filter((row): row is ApCatalogLookupRow => row != null)
+    : [];
+  return { Eras: eras, Genres: genres };
+}
+
+export async function importSysadminApCatalog(
+  rows: ApCatalogImportRow[],
+  mode: 'upsert' | 'skip' = 'upsert'
+): Promise<{ imported: number; skipped: number; errors: string[] }> {
+  const response = await api.post('/sysadmin/ap/catalog/import', { Mode: mode, Rows: rows });
+  throwIfApiFailed(response.data, 'A zenetár import sikertelen.');
+  const payload = unwrapApiPayload(response.data);
+  const nested = asRecord(payload.Data ?? payload.data) ?? payload;
+  return {
+    imported: readCount(nested.Imported, nested.imported),
+    skipped: readCount(nested.Skipped, nested.skipped),
+    errors: formatApImportErrors(nested.Errors ?? nested.errors),
   };
 }

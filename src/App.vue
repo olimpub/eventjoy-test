@@ -46,6 +46,7 @@ const showBottomNav = computed(() => {
     !isOlimpubJoin.value &&
     !path.startsWith('/admin') &&
     !path.includes('/display') &&
+    !path.includes('/afterparty') &&
     !immersive.value
   )
 })

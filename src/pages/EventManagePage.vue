@@ -195,6 +195,7 @@ import { useEventStore } from 'src/stores/event';
 import { useMasterDataStore } from 'src/stores/masterData';
 import { findEventStatus, type EventStatusTransition } from 'src/utils/eventFlow';
 import { nullableNumericId, readAxiosErrorMessage } from 'src/utils/apiPayload';
+import { afterpartyDeskPath } from 'src/utils/eventRoleNav';
 import { setEventStatus } from 'src/utils/eventChange';
 import AppConfirmDialog from 'src/components/ui/AppConfirmDialog.vue';
 
@@ -450,6 +451,7 @@ const manageActions = computed(() => {
     onClick: () => void;
   }> = [
     { id: 'participants', label: 'Résztvevők', icon: 'sym_r_group', onClick: openParticipants },
+    { id: 'afterparty', label: 'Afterparty', icon: 'sym_r_equalizer', onClick: openAfterparty },
     { id: 'edit', label: 'Szerkesztés', icon: 'sym_r_edit_square', onClick: openWizard },
     { id: 'tickets', label: 'Jegykezelés', icon: 'sym_r_qr_code_scanner', onClick: openScan },
     { id: 'program', label: 'Programok', icon: 'sym_r_view_timeline', onClick: openProgramEditor },
@@ -546,6 +548,10 @@ onMounted(() => {
 watch(sheetEventUserId, (id, prev) => {
   if (id != null && id !== prev) void loadDataSheet();
 });
+
+function openAfterparty() {
+  router.push(afterpartyDeskPath(eventId.value));
+}
 
 function openParticipants() {
   router.push({
