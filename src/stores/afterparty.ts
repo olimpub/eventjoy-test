@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { nullableNumericId } from 'src/utils/apiPayload';
 import { useAuthStore } from 'src/stores/auth';
+import { AP_YT_IMPORT_VIA_SERVER } from 'src/modules/afterparty/apFlags';
 import {
   apChange,
   createdTrackId,
@@ -543,8 +544,35 @@ export const useAfterpartyStore = defineStore('afterparty', {
     async importYouTubeToSetlist(params: ApYouTubeImportParams) {
       const id = this.eventId;
       if (id == null) throw new Error('Hiányzó esemény.');
+      if (!AP_YT_IMPORT_VIA_SERVER) return this.queueYouTubeToSetlist(params);
       const result = await importApYouTubeToSetlist(id, params);
       await this.load(id, { silent: true });
+      return result;
+    },
+
+    /**
+     * YouTube találat mentése letöltés nélkül: AP.Tracks (YouTube + VideoId) -> setlist (kívánság elfogadásával).
+     * A hangfájlt később a lokális fetch-ap-event-audio.ps1 tölti fel (SourceType -> Local).
+     */
+    async queueYouTubeToSetlist(params: ApYouTubeImportParams) {
+      const videoId = String(params.videoId || '').trim();
+      if (!videoId) throw new Error('Hiányzó YouTube azonosító.');
+      const title = String(params.title || '').trim().slice(0, 250) || 'YouTube szám';
+      const artist = String(params.artist || '').trim().slice(0, 250);
+      const created = await this.change('Ap.CreateTrack', {
+        Title: title,
+        Artist: artist || undefined,
+        SourceType: 'YouTube',
+        YouTubeVideoId: videoId,
+      });
+      const trackId = createdTrackId(created);
+      if (trackId == null) throw new Error('A szám mentése nem sikerült.');
+      const wishId = nullableNumericId(params.wishId);
+      const result =
+        wishId != null
+          ? await this.change('Ap.AcceptWish', { WishId: wishId, TrackId: trackId })
+          : await this.change('Ap.AddTrackToSetlist', { TrackId: trackId });
+      await this.load(this.eventId as number, { silent: true });
       return result;
     },
 

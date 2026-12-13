@@ -8,3 +8,5 @@ dist/
 
 NUL
 NUL.*
+
+scripts/ap-fetch-audio-report.json

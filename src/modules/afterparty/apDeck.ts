@@ -1,6 +1,7 @@
 import { reactive, watch } from 'vue';
 import * as Tone from 'tone';
 import { playableHttpUrl } from './apState';
+import { AP_HIDE_YT_UI } from './apFlags';
 import {
   getSpotifyProgress,
   isSpotifyUsable,
@@ -958,7 +959,7 @@ export async function prefetchSetlistQueue(items: ApSetlistItem[]) {
       localUrls.push(url);
       continue;
     }
-    if (item.SourceType === 'YouTube') {
+    if (item.SourceType === 'YouTube' && !AP_HIDE_YT_UI) {
       const videoId = String(item.YouTubeVideoId || '').trim();
       if (videoId) videoIds.push(videoId);
     }
@@ -1109,6 +1110,15 @@ function resolveSource(item: ApSetlistItem): Source {
       phase: 'blocked',
       kind: 'text',
       message: 'Ehhez a tételhez nincs lejátszható hang. Ugorj, vagy jelöld lejátszottnak.',
+    };
+  }
+  if ((item.SourceType === 'YouTube' || spotifyFallbackToYouTube) && AP_HIDE_YT_UI) {
+    // YouTube lejátszás letiltva: csak blob (Local) szól. A hangot a lokális audio worker tölti fel.
+    return {
+      type: 'blocked',
+      phase: 'blocked',
+      kind: 'missing',
+      message: 'A hang még letöltésre vár (a lokális audio worker feltölti). Ugorj a következőre, vagy várj.',
     };
   }
   if (item.SourceType === 'YouTube' || spotifyFallbackToYouTube) {

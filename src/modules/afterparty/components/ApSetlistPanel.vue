@@ -32,6 +32,11 @@
           <p class="sl-row__title" :title="trackLine(item)">{{ trackLine(item) }}</p>
           <div class="sl-row__meta">
             <span class="ap-source" :class="sourceClass(item.SourceType)">{{ sourceBadge(item.SourceType) }}</span>
+            <span
+              v-if="item.SourceType === 'YouTube'"
+              class="ap-pill"
+              title="A hangfájl még nincs feltöltve; a lokális audio worker pár percen belül letölti. Addig nem játszható."
+            >hang letöltésre vár</span>
             <span v-if="statusText(item)" class="ap-pill">{{ statusText(item) }}</span>
             <span v-if="item.Locked" class="ap-pill"><q-icon name="sym_r_lock" size="12px" /> Zárolt</span>
             <span class="sl-react" :aria-label="`${item.LikeCount} tetszik, ${item.DislikeCount} nem tetszik`">

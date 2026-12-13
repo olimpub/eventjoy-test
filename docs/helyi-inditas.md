@@ -46,6 +46,10 @@ VITE_API_URL=http://localhost:7071/api
 
 `localhost` és `127.0.0.1` böngészőből az axios egyenesen ezt a címet hívja. A `quasar.config.js` `/api` proxyja (`http://127.0.0.1:7071`) akkor kell, ha a lapot nem loopback hostról nyitod meg, például a gép IP-jéről telefonról. A Functions CORS: `http://localhost:9000`.
 
+**Ha nincs `VITE_API_URL` a `.env.development.local`-ban**, a kliens alapból a **teszt API-t** hívja: `https://apitest.eventjoy.hu/api` (`src/boot/axios.ts`). Ilyenkor **nem kell** `func start` — a YouTube import, katalógus, SignalR mind az **Azure** `eventjoy-apptest-api` Function Appon fut.
+
+Az Afterparty **YouTube hang import** (`POST …/ap/youtube/import-setlist`) a szerveren **`yt-dlp` + `ffmpeg`** binárisokat igényel. Ha a válasz: *„A YouTube hangletöltő (yt-dlp) nem elérhető ezen a szerveren”*, az **apitest / éles** deploy hiányos — nem lokális FE hiba. Javítás: `C:\Dev\VsCode\EventJoy.Api\scripts\publish-api-dual-env.ps1` (`-Target Test` és/vagy `-Target Prod`; a script letölti a Linux `tools/`-t és zip deployol).
+
 ```powershell
 cd C:\Users\user\Projects\eventjoy-test
 npm install
@@ -65,6 +69,11 @@ Leállítás: `Ctrl+C` a frontend terminálban.
 1. Backend terminál: `func start`, várd meg a `7071`-es portot.
 2. Frontend terminál: `npm run dev`.
 3. Böngésző: `http://localhost:9000`.
+
+## Afterparty hangok (lokális audio worker)
+
+A szerver nem tud YouTube-ról letölteni (Azure IP blokk). Egy lokális worker tölti le és tölti fel a hiányzó hangokat (event + katalógus).
+Teljes leírás: [docs/ap-audio-worker.md](ap-audio-worker.md). Gyorsindítás: `scripts\ap-audio\setup.ps1` majd `scripts\ap-audio\service.ps1 -Action Install`.
 
 ## Kettős környezet deploy (Step 2 — Azure Functions)
 

@@ -71,10 +71,12 @@
           @spotify-connect="onSpotifyConnect"
           @yt-host="mountDeckHost"
         />
-        <p v-if="spotifyState.premiumHint" class="ap-deck__msg is-blocked" role="note">{{ PREMIUM_NOTE }}</p>
-        <p v-else-if="spotifyNeeded && !spotifyState.connected" class="ap-deck__msg is-blocked" role="note">
-          A setlistben Spotify szám van – csatlakozz a keverőpulton a lejátszáshoz (Spotify Premium fiók kell).
-        </p>
+        <template v-if="!AP_HIDE_SPOTIFY_UI">
+          <p v-if="spotifyState.premiumHint" class="ap-deck__msg is-blocked" role="note">{{ PREMIUM_NOTE }}</p>
+          <p v-else-if="spotifyNeeded && !spotifyState.connected" class="ap-deck__msg is-blocked" role="note">
+            A setlistben Spotify szám van – csatlakozz a keverőpulton a lejátszáshoz (Spotify Premium fiók kell).
+          </p>
+        </template>
         <div class="ap-desk__mixer-extra">
           <button type="button" class="dk-btn" :disabled="busy || !store.nowPlaying" @click="markCurrentPlayed">
             Lejátszva
@@ -210,6 +212,7 @@ import {
   syncSpotifyConnection,
   teardownSpotifyPlayer,
 } from 'src/modules/afterparty/apSpotify';
+import { AP_HIDE_SPOTIFY_UI } from 'src/modules/afterparty/apFlags';
 import { useApResync } from 'src/modules/afterparty/useApResync';
 import {
   useApWishAvailability,
@@ -487,7 +490,7 @@ function onTogglePause() {
 
 function onMixerPlay() {
   primeDeck();
-  activateSpotifyElement();
+  if (!AP_HIDE_SPOTIFY_UI) activateSpotifyElement();
   const phases = DECK_IDS.map((id) => deckSlots[id].phase);
   if (phases.includes('paused') && !phases.includes('playing')) {
     toggleDeckPause();
@@ -557,7 +560,7 @@ async function onCue(id: DeckId) {
  */
 async function onDeckButton(id: DeckId) {
   primeDeck();
-  activateSpotifyElement();
+  if (!AP_HIDE_SPOTIFY_UI) activateSpotifyElement();
   const slot = deckSlots[id];
   if (slot.phase === 'playing' || slot.phase === 'paused') {
     toggleDeckPause(id);
@@ -754,8 +757,10 @@ async function saveSettings(value: ApDeskSettingsValue) {
 
 onMounted(() => {
   const id = eventId.value;
-  syncSpotifyConnection();
-  if (id != null) void loadSpotifyConfig(id);
+  if (!AP_HIDE_SPOTIFY_UI) {
+    syncSpotifyConnection();
+    if (id != null) void loadSpotifyConfig(id);
+  }
   // Korai auto-crossfade: csak aktív session és van következő várakozó szám esetén indul a vég előtt.
   setDeckNextProvider(() => store.status === 'Active' && nextQueued.value != null);
   rafId = requestAnimationFrame(frameTick);
@@ -767,7 +772,7 @@ onUnmounted(() => {
   disposeWishAvailability();
   setDeckNextProvider(null);
   stopDeck();
-  teardownSpotifyPlayer();
+  if (!AP_HIDE_SPOTIFY_UI) teardownSpotifyPlayer();
 });
 </script>
 

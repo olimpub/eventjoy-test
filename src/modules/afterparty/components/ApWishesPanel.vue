@@ -192,7 +192,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import { Notify } from 'quasar';
 import { decodeDisplayText } from 'src/utils/appVersions';
 import { wishLabel } from 'src/modules/afterparty/apState';
-import { AP_HIDE_YT_UI } from 'src/modules/afterparty/apFlags';
+import { AP_HIDE_SPOTIFY_UI, AP_HIDE_YT_UI, AP_YT_IMPORT_VIA_SERVER } from 'src/modules/afterparty/apFlags';
 import { searchApYouTube, type ApYouTubeSearchItem } from 'src/modules/afterparty/apApi';
 import { wishArtistTitle } from 'src/modules/afterparty/apWishAvailability';
 import { useAfterpartyStore } from 'src/stores/afterparty';
@@ -225,7 +225,10 @@ function stateOf(wish: ApWish): ApWishAvailability {
 /** Local-only képernyő: a YouTube forrást nem kínáljuk lejátszási opcióként (csak keresés → import). */
 function optionsOf(wish: ApWish): ApWishSourceOption[] {
   const options = stateOf(wish).options;
-  return AP_HIDE_YT_UI ? options.filter((option) => option.source !== 'YouTube') : options;
+  let next = options;
+  if (AP_HIDE_YT_UI) next = next.filter((option) => option.source !== 'YouTube');
+  if (AP_HIDE_SPOTIFY_UI) next = next.filter((option) => option.source !== 'Spotify');
+  return next;
 }
 
 /* ---------- YouTube keresés + import ---------- */
@@ -287,20 +290,35 @@ async function runYtSearch() {
   }
 }
 
+/** YouTube cím -> előadó/cím ("Előadó - Cím (Official Video)"), különben a csatorna neve az előadó. */
+function splitYtTitle(item: ApYouTubeSearchItem): { artist: string; title: string } {
+  const raw = decodeDisplayText(item.Title || '')
+    .replace(/\s*[\(\[][^\)\]]*(official|video|audio|lyrics|hd|4k|clip|klip|hivatalos)[^\)\]]*[\)\]]/gi, '')
+    .trim();
+  const sep = raw.match(/\s[-–—]\s/);
+  if (sep && sep.index != null && sep.index > 0) {
+    return { artist: raw.slice(0, sep.index).trim(), title: raw.slice(sep.index + sep[0].length).trim() || raw };
+  }
+  const channel = decodeDisplayText(item.ChannelTitle || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
+  return { artist: channel, title: raw || 'YouTube szám' };
+}
+
 async function importResult(item: ApYouTubeSearchItem) {
   if (importingId.value != null) return;
   const wish = ytWish.value;
   const known = wish && wish.TrackTitle ? wishArtistTitle(wish) : null;
+  const guessed = splitYtTitle(item);
   importingId.value = item.VideoId;
   try {
     await store.importYouTubeToSetlist({
       videoId: item.VideoId,
       wishId: wish?.Id ?? null,
-      title: known?.title,
-      artist: known?.artist,
+      title: known?.title || guessed.title,
+      artist: known?.artist || guessed.artist,
     });
+    const base = wish ? 'A szám a setlistre került, a kívánság elfogadva.' : 'A szám a setlistre került.';
     Notify.create({
-      message: wish ? 'A szám a setlistre került, a kívánság elfogadva.' : 'A szám a setlistre került.',
+      message: AP_YT_IMPORT_VIA_SERVER ? base : `${base} A hang letöltésre vár (az audio worker feltölti, utána frissíts).`,
       color: 'dark',
       textColor: 'green-4',
       position: 'top',
