@@ -4,6 +4,7 @@ import { api } from 'src/boot/axios';
 import { putFileToSasUrl } from 'src/utils/eventMaterials';
 import {
   nullableNumericId,
+  pickDataset,
   readApiReturnDescription,
   readApiReturnValue,
   readAxiosErrorMessage,
@@ -248,9 +249,34 @@ function readCatalogLookupRow(raw: unknown): ApCatalogLookupRow | null {
   };
 }
 
+function readApCatalogTotal(payload: Record<string, unknown>): number {
+  for (const source of [payload, asRecord(payload.Result2 ?? payload.result2)]) {
+    if (!source || !Object.keys(source).length) continue;
+    for (const key of ['Total', 'total']) {
+      const n = Number(source[key]);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  }
+  return 0;
+}
+
+function readApCatalogItemRows(payload: Record<string, unknown>): unknown[] {
+  const direct = pickDataset(payload, 'Items', 'items');
+  if (direct.length) return direct;
+  const nested = asRecord(payload.Result2 ?? payload.result2);
+  if (nested && Object.keys(nested).length) {
+    return pickDataset(nested, 'Items', 'items');
+  }
+  return [];
+}
+
 export function readCatalogTrack(raw: unknown): ApCatalogTrack | null {
   const rec = asRecord(raw);
-  const id = nullableNumericId(rec.Id);
+  const id =
+    nullableNumericId(rec.Id) ??
+    nullableNumericId(rec.id) ??
+    nullableNumericId(rec.CatalogTrackId) ??
+    nullableNumericId(rec.catalogTrackId);
   if (id == null) return null;
   const row: ApCatalogTrack = {
     Id: id,
@@ -349,10 +375,10 @@ export async function fetchApCatalog(
     const response = await api.get('/ap/catalog', { params: query, skipErrorNotify: true });
     if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A zenei könyvtár nem tölthető be.');
     const payload = readApEnvelope(response.data);
-    const total = Number(payload.Total) || 0;
-    const items = Array.isArray(payload.Items)
-      ? payload.Items.map(readCatalogTrack).filter((row): row is ApCatalogTrack => row != null)
-      : [];
+    const total = readApCatalogTotal(payload);
+    const items = readApCatalogItemRows(payload)
+      .map(readCatalogTrack)
+      .filter((row): row is ApCatalogTrack => row != null);
     return { total, items };
   } catch (error) {
     if (error instanceof Error && !('response' in error)) throw error;

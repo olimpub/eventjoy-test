@@ -65,6 +65,17 @@
           </div>
           <p class="ad__meta">{{ store.catalogLoading ? 'Keresés…' : catalogMeta }}</p>
 
+          <p
+            v-if="!store.catalogLoading && store.catalogTotal > 0 && !store.catalog.length"
+            class="ad__empty"
+          >
+            A szerver {{ store.catalogTotal }} találatot jelzett, de a sorok nem jeleníthetők meg. Frissítsd a
+            keresést; ha továbbra is üres, jelezd.
+          </p>
+          <p v-else-if="!store.catalogLoading && !store.catalog.length" class="ad__empty">
+            Nincs találat a szűrőkre.
+          </p>
+
           <article v-for="track in store.catalog" :key="track.Id" class="ad-row">
             <div class="ad-row__main">
               <p class="ad-row__title">{{ catalogLine(track) }}</p>
@@ -91,6 +102,16 @@
               </button>
             </div>
           </article>
+
+          <button
+            v-if="canLoadMoreCatalog"
+            type="button"
+            class="dk-btn ad__more"
+            :disabled="busy || store.catalogLoading"
+            @click="loadMoreCatalog"
+          >
+            További találatok ({{ store.catalog.length }} / {{ store.catalogTotal }})
+          </button>
         </div>
 
         <!-- ============ POOL ============ -->
@@ -234,6 +255,7 @@ const catalogEra = ref('');
 const catalogGenre = ref('');
 const catalogHungarianOnly = ref(false);
 const catalogSort = ref<'artist' | 'popularity'>('artist');
+const catalogPageSize = 50;
 let catalogTimer = 0;
 
 const trackFileInput = ref<HTMLInputElement | null>(null);
@@ -256,10 +278,27 @@ const genreOptions = computed(() => store.catalogLookups?.Genres ?? []);
 const catalogMeta = computed(() => {
   const total = store.catalogTotal;
   const shown = store.catalog.length;
-  if (!shown && !store.catalogLoading) return 'Nincs találat.';
+  if (!shown && !store.catalogLoading && total <= 0) return 'Nincs találat.';
+  if (!shown && !store.catalogLoading && total > 0) return `${total} találat (lista üres)`;
   if (total > shown) return `${shown} / ${total} találat`;
   return `${shown} találat`;
 });
+
+const canLoadMoreCatalog = computed(
+  () => store.catalog.length > 0 && store.catalogTotal > store.catalog.length
+);
+
+function catalogSearchParams(skip = 0) {
+  return {
+    q: catalogQuery.value,
+    era: catalogEra.value || undefined,
+    genre: catalogGenre.value || undefined,
+    hungarian: catalogHungarianOnly.value ? true : undefined,
+    sort: catalogSort.value === 'popularity' ? ('popularity' as const) : undefined,
+    skip,
+    take: catalogPageSize,
+  };
+}
 
 function line(artist: string, title: string): string {
   const a = decodeDisplayText(artist || '').trim();
@@ -270,14 +309,12 @@ const catalogLine = (track: ApCatalogTrack) => line(track.Artist, track.Title);
 const poolLine = (item: ApPoolItem) => line(item.Artist, item.Title);
 
 function runCatalogSearch() {
+  void store.searchCatalog(catalogSearchParams(0)).catch(() => undefined);
+}
+
+function loadMoreCatalog() {
   void store
-    .searchCatalog({
-      q: catalogQuery.value,
-      era: catalogEra.value || undefined,
-      genre: catalogGenre.value || undefined,
-      hungarian: catalogHungarianOnly.value ? true : undefined,
-      sort: catalogSort.value === 'popularity' ? 'popularity' : undefined,
-    })
+    .searchCatalog(catalogSearchParams(store.catalog.length), { append: true })
     .catch(() => undefined);
 }
 
@@ -407,12 +444,14 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 </script>
 
 <style scoped>
+.ad.q-card,
 .ad {
   position: relative;
   z-index: 1;
   pointer-events: auto;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   width: min(760px, calc(100vw - 32px));
   height: min(760px, calc(100dvh - 48px));
   padding: 18px 18px 0;
@@ -469,12 +508,19 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 }
 
 .ad__body {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   margin: 0 -18px;
   padding: 0 18px calc(18px + env(safe-area-inset-bottom));
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ad__more {
+  width: 100%;
+  margin: 8px 0 4px;
 }
 
 .ad__pane {

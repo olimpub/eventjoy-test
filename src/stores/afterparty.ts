@@ -397,7 +397,10 @@ export const useAfterpartyStore = defineStore('afterparty', {
       return this.catalogLookups;
     },
 
-    async searchCatalog(params: ApCatalogSearchParams | string = {}) {
+    async searchCatalog(
+      params: ApCatalogSearchParams | string = {},
+      opts?: { append?: boolean }
+    ) {
       const id = this.eventId;
       if (id == null) return;
       const options: ApCatalogSearchParams =
@@ -405,7 +408,7 @@ export const useAfterpartyStore = defineStore('afterparty', {
       this.catalogLoading = true;
       try {
         const page = await fetchApCatalog(id, options);
-        this.catalog = page.items;
+        this.catalog = opts?.append ? [...this.catalog, ...page.items] : page.items;
         this.catalogTotal = page.total;
       } finally {
         this.catalogLoading = false;
