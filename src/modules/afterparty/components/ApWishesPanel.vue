@@ -7,6 +7,16 @@
           {{ wishes.length }} függő · a szavazat csak jelzés, a sorrendet te döntöd el
         </p>
       </div>
+      <button
+        type="button"
+        class="dk-btn"
+        :disabled="busy || importingId != null"
+        title="YouTube keresés és hozzáadás a setlisthez"
+        @click="openYtSearch(null)"
+      >
+        <q-icon name="sym_r_search" size="20px" />
+        YouTube keresés
+      </button>
     </header>
 
     <TransitionGroup name="ws-row" tag="div" class="ws__list">
@@ -23,9 +33,9 @@
             <template v-if="stateOf(wish).loading && !stateOf(wish).options.length">
               <span class="ws-avail-note"><q-spinner-dots size="14px" /> Források keresése…</span>
             </template>
-            <template v-else-if="stateOf(wish).options.length">
+            <template v-else-if="optionsOf(wish).length">
               <span
-                v-for="option in stateOf(wish).options"
+                v-for="option in optionsOf(wish)"
                 :key="option.source"
                 class="ap-source"
                 :class="sourceClass(option.source)"
@@ -36,7 +46,7 @@
               <span v-if="stateOf(wish).loading" class="ws-avail-note"><q-spinner-dots size="14px" /></span>
             </template>
             <span v-else class="ws-avail-note is-none">
-              <q-icon name="sym_r_music_off" size="14px" /> Nincs lejátszható forrás
+              <q-icon name="sym_r_music_off" size="14px" /> Nincs lejátszható forrás – használd a YouTube keresést
             </span>
           </div>
         </div>
@@ -44,9 +54,19 @@
         <div class="ws-row__actions">
           <button
             type="button"
+            class="dk-icon"
+            aria-label="YouTube keresés"
+            title="YouTube keresés ehhez a kívánsághoz"
+            :disabled="busy || importingId != null"
+            @click="openYtSearch(wish)"
+          >
+            <q-icon name="sym_r_search" size="20px" />
+          </button>
+          <button
+            type="button"
             class="dk-btn dk-btn--accent"
-            :disabled="busy || !stateOf(wish).options.length"
-            :title="stateOf(wish).options.length ? 'Hozzáadás a setlisthez' : 'Nincs elérhető forrás'"
+            :disabled="busy || importingId != null || !optionsOf(wish).length"
+            :title="optionsOf(wish).length ? 'Hozzáadás a setlisthez' : 'Nincs elérhető forrás'"
             @click="openPicker(wish)"
           >
             <q-icon name="sym_r_playlist_add" size="20px" />
@@ -57,7 +77,7 @@
             class="dk-icon dk-icon--danger"
             aria-label="Elutasít"
             title="Elutasít"
-            :disabled="busy"
+            :disabled="busy || importingId != null"
             @click="emit('reject', wish)"
           >
             <q-icon name="sym_r_close" size="20px" />
@@ -98,13 +118,84 @@
         <button type="button" class="dk-btn ws-pick__cancel" @click="pickerOpen = false">Mégse</button>
       </q-card>
     </q-dialog>
+
+    <!-- YouTube keresés → import (szerveroldali MP3, Local track) -->
+    <q-dialog v-model="ytOpen" :persistent="importingId != null" @hide="onYtHide">
+      <q-card class="ws-pick ws-yt ap-dialog" flat bordered>
+        <p class="ap-kicker">YouTube keresés</p>
+        <h3 class="ws-pick__title">{{ ytWish ? titleOf(ytWish) : 'Szám keresése' }}</h3>
+        <p class="ws-pick__lead">
+          A kiválasztott videó hangja a szerveren MP3-má alakul, és helyi számként kerül a setlistre.
+        </p>
+
+        <form class="ws-yt__form" @submit.prevent="runYtSearch">
+          <input
+            v-model="ytQuery"
+            class="ws-yt__input"
+            type="search"
+            maxlength="200"
+            placeholder="Előadó – cím"
+            aria-label="YouTube keresőkifejezés"
+            :disabled="importingId != null"
+          />
+          <button
+            type="submit"
+            class="dk-btn dk-btn--accent"
+            :disabled="ytSearching || importingId != null || !ytQuery.trim()"
+          >
+            <q-spinner-dots v-if="ytSearching" size="18px" />
+            <q-icon v-else name="sym_r_search" size="20px" />
+            Keresés
+          </button>
+        </form>
+
+        <p v-if="ytError" class="ws-yt__error">{{ ytError }}</p>
+
+        <ul v-if="ytResults.length" class="ws-yt__list">
+          <li v-for="item in ytResults" :key="item.VideoId" class="ws-yt__item">
+            <div class="ws-yt__info">
+              <b class="ws-yt__title" :title="item.Title">{{ item.Title }}</b>
+              <small class="ws-yt__meta">
+                {{ item.ChannelTitle || 'Ismeretlen csatorna' }}
+                <template v-if="item.Duration"> · {{ item.Duration }}</template>
+                · {{ item.VideoId }}
+              </small>
+            </div>
+            <button
+              type="button"
+              class="dk-btn dk-btn--accent ws-yt__add"
+              :disabled="importingId != null"
+              @click="importResult(item)"
+            >
+              <q-spinner-dots v-if="importingId === item.VideoId" size="18px" />
+              <q-icon v-else name="sym_r_playlist_add" size="20px" />
+              {{ importingId === item.VideoId ? 'Letöltés…' : 'Hozzáadás a setlisthez' }}
+            </button>
+          </li>
+        </ul>
+        <p v-else-if="ytSearched && !ytSearching && !ytError" class="ws-yt__empty">Nincs találat.</p>
+
+        <p v-if="importingId != null" class="ws-yt__hint" aria-live="polite">
+          Az import hosszabb ideig is eltarthat, ne zárd be az ablakot…
+        </p>
+
+        <button type="button" class="dk-btn ws-pick__cancel" :disabled="importingId != null" @click="ytOpen = false">
+          Bezárás
+        </button>
+      </q-card>
+    </q-dialog>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
+import { Notify } from 'quasar';
 import { decodeDisplayText } from 'src/utils/appVersions';
 import { wishLabel } from 'src/modules/afterparty/apState';
+import { AP_HIDE_YT_UI } from 'src/modules/afterparty/apFlags';
+import { searchApYouTube, type ApYouTubeSearchItem } from 'src/modules/afterparty/apApi';
+import { wishArtistTitle } from 'src/modules/afterparty/apWishAvailability';
+import { useAfterpartyStore } from 'src/stores/afterparty';
 import type { ApWishAvailability, ApWishSourceOption } from 'src/modules/afterparty/apWishAvailability';
 import { AP_SOURCE_BADGE, type ApSourceType, type ApWish } from 'src/modules/afterparty/types';
 
@@ -125,11 +216,110 @@ const EMPTY: ApWishAvailability = { loading: true, resolved: false, options: [],
 const pickerOpen = ref(false);
 const pickWish = ref<ApWish | null>(null);
 
-const pickOptions = computed(() => (pickWish.value ? stateOf(pickWish.value).options : []));
+const pickOptions = computed(() => (pickWish.value ? optionsOf(pickWish.value) : []));
 
 function stateOf(wish: ApWish): ApWishAvailability {
   return props.availability[wish.Id] ?? EMPTY;
 }
+
+/** Local-only képernyő: a YouTube forrást nem kínáljuk lejátszási opcióként (csak keresés → import). */
+function optionsOf(wish: ApWish): ApWishSourceOption[] {
+  const options = stateOf(wish).options;
+  return AP_HIDE_YT_UI ? options.filter((option) => option.source !== 'YouTube') : options;
+}
+
+/* ---------- YouTube keresés + import ---------- */
+const store = useAfterpartyStore();
+const ytOpen = ref(false);
+const ytWish = ref<ApWish | null>(null);
+const ytQuery = ref('');
+const ytResults = ref<ApYouTubeSearchItem[]>([]);
+const ytSearching = ref(false);
+const ytSearched = ref(false);
+const ytError = ref('');
+const importingId = ref<string | null>(null);
+let ytSearchSeq = 0;
+let disposed = false;
+
+function defaultQueryFor(wish: ApWish | null): string {
+  if (!wish) return '';
+  const { artist } = wishArtistTitle(wish);
+  const base = decodeDisplayText(wishLabel(wish)).trim();
+  const art = decodeDisplayText(artist).trim();
+  return art && !base.toLowerCase().includes(art.toLowerCase()) ? `${art} ${base}` : base;
+}
+
+function openYtSearch(wish: ApWish | null) {
+  ytWish.value = wish;
+  ytQuery.value = defaultQueryFor(wish);
+  ytResults.value = [];
+  ytError.value = '';
+  ytSearched.value = false;
+  ytOpen.value = true;
+  if (wish && ytQuery.value) void runYtSearch();
+}
+
+function onYtHide() {
+  ytSearchSeq += 1;
+  ytSearching.value = false;
+  ytWish.value = null;
+}
+
+async function runYtSearch() {
+  const query = ytQuery.value.trim();
+  const eventId = store.eventId;
+  if (!query || eventId == null || ytSearching.value) return;
+  const seq = ++ytSearchSeq;
+  ytSearching.value = true;
+  ytError.value = '';
+  try {
+    const items = await searchApYouTube(eventId, query);
+    if (seq !== ytSearchSeq || disposed) return;
+    ytResults.value = items;
+    ytSearched.value = true;
+  } catch (error) {
+    if (seq !== ytSearchSeq || disposed) return;
+    ytResults.value = [];
+    ytSearched.value = true;
+    ytError.value = error instanceof Error ? error.message : 'A YouTube keresés sikertelen.';
+  } finally {
+    if (seq === ytSearchSeq) ytSearching.value = false;
+  }
+}
+
+async function importResult(item: ApYouTubeSearchItem) {
+  if (importingId.value != null) return;
+  const wish = ytWish.value;
+  const known = wish && wish.TrackTitle ? wishArtistTitle(wish) : null;
+  importingId.value = item.VideoId;
+  try {
+    await store.importYouTubeToSetlist({
+      videoId: item.VideoId,
+      wishId: wish?.Id ?? null,
+      title: known?.title,
+      artist: known?.artist,
+    });
+    Notify.create({
+      message: wish ? 'A szám a setlistre került, a kívánság elfogadva.' : 'A szám a setlistre került.',
+      color: 'dark',
+      textColor: 'green-4',
+      position: 'top',
+      timeout: 2800,
+      classes: 'border border-emerald-500/30 rounded-xl q-px-lg q-py-md font-bold text-[13px] mt-4',
+    });
+    // Kívánsághoz kötött import után a kívánság lezárult (a szerver elfogadta) – az ablak bezárható.
+    if (!disposed && wish) ytOpen.value = false;
+  } catch {
+    /* toast az apApi-ból */
+  } finally {
+    importingId.value = null;
+  }
+}
+
+onBeforeUnmount(() => {
+  disposed = true;
+  ytSearchSeq += 1;
+});
 
 function titleOf(wish: ApWish): string {
   const base = decodeDisplayText(wishLabel(wish));
@@ -161,7 +351,7 @@ function optionHint(option: ApWishSourceOption): string {
 }
 
 function openPicker(wish: ApWish) {
-  if (!stateOf(wish).options.length) return;
+  if (!optionsOf(wish).length) return;
   pickWish.value = wish;
   pickerOpen.value = true;
 }
@@ -181,6 +371,14 @@ function choose(option: ApWishSourceOption) {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+}
+
+.ws__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
 }
 
 .ws__head h3 {
@@ -396,6 +594,105 @@ function choose(option: ApWishSourceOption) {
 .ws-pick__cancel {
   width: 100%;
   margin-top: 12px;
+}
+
+/* YouTube keresés */
+.ws-yt {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+
+.ws-yt__form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ws-yt__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ap-line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ap-ink);
+  font: inherit;
+  font-size: 16px;
+}
+
+.ws-yt__input:focus {
+  outline: 2px solid rgba(245, 185, 66, 0.5);
+  outline-offset: 1px;
+}
+
+.ws-yt__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ws-yt__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--ap-line);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ws-yt__info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ws-yt__title {
+  overflow: hidden;
+  font-size: 0.88rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.ws-yt__meta {
+  color: var(--ap-muted);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.ws-yt__add {
+  flex: none;
+}
+
+.ws-yt__error {
+  margin: 0 0 8px;
+  color: #fda4af;
+  font-size: 0.82rem;
+}
+
+.ws-yt__empty,
+.ws-yt__hint {
+  margin: 8px 0 0;
+  color: var(--ap-muted);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 560px) {
+  .ws-yt__item {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 @media (max-width: 560px) {

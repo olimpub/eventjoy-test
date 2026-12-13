@@ -416,6 +416,94 @@ export async function fetchApCatalogPlaybackHint(
   }
 }
 
+export type ApYouTubeSearchItem = {
+  VideoId: string;
+  Title: string;
+  ChannelTitle: string;
+  DurationSeconds: number | null;
+  Duration: string | null;
+  ThumbnailUrl: string | null;
+};
+
+export async function searchApYouTube(
+  eventId: number,
+  query: string,
+  maxResults = 10
+): Promise<ApYouTubeSearchItem[]> {
+  const q = String(query || '').trim().slice(0, 200);
+  if (!q) {
+    const message = 'Adj meg egy keresőkifejezést.';
+    toastAp(message);
+    throw new Error(message);
+  }
+  try {
+    const response = await api.get('/ap/youtube/search', {
+      params: { eventId, q, maxResults },
+      skipErrorNotify: true,
+    });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A YouTube keresés sikertelen.');
+    const payload = asRecord(unwrapApiPayload(response.data));
+    const result = asRecord(payload.Result2 ?? payload);
+    const items = Array.isArray(result.Items) ? result.Items : [];
+    return items
+      .map((raw): ApYouTubeSearchItem | null => {
+        const rec = asRecord(raw);
+        const videoId = readApString(rec.VideoId);
+        if (!videoId) return null;
+        const seconds = nullableNumericId(rec.DurationSeconds);
+        return {
+          VideoId: videoId,
+          Title: readApString(rec.Title) || 'Névtelen videó',
+          ChannelTitle: readApString(rec.ChannelTitle),
+          DurationSeconds: seconds,
+          Duration: readApString(rec.Duration) || null,
+          ThumbnailUrl: readApString(rec.ThumbnailUrl) || null,
+        };
+      })
+      .filter((row): row is ApYouTubeSearchItem => row != null);
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A YouTube keresés sikertelen.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
+export type ApYouTubeImportParams = {
+  videoId: string;
+  wishId?: number | null;
+  title?: string;
+  artist?: string;
+};
+
+/** YouTube → szerveroldali MP3 letöltés → Local track a setlistre (hosszú lehet). */
+export async function importApYouTubeToSetlist(
+  eventId: number,
+  params: ApYouTubeImportParams
+): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> = { EventId: eventId, VideoId: params.videoId };
+  const wishId = nullableNumericId(params.wishId);
+  if (wishId != null) body.WishId = wishId;
+  const title = String(params.title || '').trim().slice(0, 250);
+  const artist = String(params.artist || '').trim().slice(0, 250);
+  if (title) body.Title = title;
+  if (artist) body.Artist = artist;
+  try {
+    const response = await api.post('/ap/youtube/import-setlist', body, {
+      skipErrorNotify: true,
+      timeout: 300000,
+    });
+    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A YouTube import sikertelen.');
+    const payload = readApEnvelope(response.data);
+    return asRecord(payload.Result2 ?? payload);
+  } catch (error) {
+    if (error instanceof Error && !('response' in error)) throw error;
+    const message = readAxiosErrorMessage(error, 'A YouTube import sikertelen.');
+    toastAp(message);
+    throw new Error(message);
+  }
+}
+
 export async function fetchApPool(eventId: number): Promise<ApPoolItem[]> {
   try {
     const response = await api.get(`/ap/event/${eventId}/pool`, { skipErrorNotify: true });

@@ -252,7 +252,8 @@
     </div>
 
     <!-- ============ YOUTUBE PREVIEW ============ -->
-    <div class="mx-panel mx-yt" :class="{ 'is-visible': isYouTube }">
+    <!-- AP_HIDE_YT_UI: a panel (és a deck YT hostok) a DOM-ban marad az apDeck YT útvonalaihoz, de nem látszik. -->
+    <div v-show="!AP_HIDE_YT_UI" class="mx-panel mx-yt" :class="{ 'is-visible': isYouTube }" :aria-hidden="AP_HIDE_YT_UI">
       <div class="mx-yt__head">
         <p class="mx-kicker">YouTube előnézet{{ ytPreviewDeck ? ` · Deck ${ytPreviewDeck.toUpperCase()}` : '' }}</p>
         <span class="mx-src is-yt" :class="{ 'is-dim': !isYouTube }">
@@ -274,6 +275,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { AP_HIDE_YT_UI } from 'src/modules/afterparty/apFlags';
 
 type DeckPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked' | 'error';
 type SlotPhase = DeckPhase | 'cued';
@@ -443,7 +445,10 @@ const source = computed(() => {
   const kind = props.deckState.kind ?? kindFromItem(props.nowPlaying);
   switch (kind) {
     case 'local': return { label: 'LOCAL', cls: 'is-local', title: 'Blob / helyi MP3' };
-    case 'youtube': return { label: 'YT', cls: 'is-yt', title: 'YouTube' };
+    case 'youtube':
+      return AP_HIDE_YT_UI
+        ? { label: 'ONLINE', cls: 'is-text', title: 'Külső forrás' }
+        : { label: 'YT', cls: 'is-yt', title: 'YouTube' };
     case 'spotify': return { label: 'SPOTIFY', cls: 'is-spotify', title: 'Spotify' };
     case 'text': return { label: 'TEXT', cls: 'is-text', title: 'Nincs hang' };
     case 'missing': return { label: 'N/A', cls: 'is-text', title: 'Nincs lejátszható forrás' };

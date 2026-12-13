@@ -9,8 +9,10 @@ import {
   fetchApLookups,
   fetchApPool,
   importApCatalog,
+  importApYouTubeToSetlist,
   uploadApTrackFile,
   type ApCatalogImportRow,
+  type ApYouTubeImportParams,
   type ApTrackUploadMeta,
 } from 'src/modules/afterparty/apApi';
 import {
@@ -532,6 +534,15 @@ export const useAfterpartyStore = defineStore('afterparty', {
       const trackId = createdTrackId(created);
       if (trackId == null) return created;
       return this.change('Ap.AddTrackToSetlist', { TrackId: trackId });
+    },
+
+    /** YouTube találat → szerveren MP3 → Local track a setlistre (opcionálisan kívánság elfogadásával). */
+    async importYouTubeToSetlist(params: ApYouTubeImportParams) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const result = await importApYouTubeToSetlist(id, params);
+      await this.load(id, { silent: true });
+      return result;
     },
 
     async uploadLocalTrack(file: File, meta: ApTrackUploadMeta = {}) {
