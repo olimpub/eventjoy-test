@@ -36,6 +36,7 @@ export interface OpGameState {
 const emptyLive = (): OpLiveState => emptyOpLive();
 
 const pingReloadTimers = new Map<string, number>();
+const versionReloadTimers = new Map<string, number>();
 const loadInflight = new Map<string, { dirty: boolean; promise: Promise<unknown> }>();
 /** Játékos nézetben nyitott események, és amelyiknél a teljes (kérdéses) betöltés már megtörtént. */
 const playerSync = new Set<string>();
@@ -154,6 +155,8 @@ export const useOlimpubStore = defineStore('olimpub', {
     lastPingCorrectFlg: null as boolean | null,
     lastPingEventUserId: null as number | null,
     lastPingCast: null as Record<string, unknown> | null,
+    /** POST /api/signalr/join ServerUtcNow (óra-kompenzáció később). */
+    serverUtcNow: '',
     /** Op.DisconnectDisplays: a kvízmester leválasztotta a kijelzőt (`null` DisplayID = az összeset). */
     detachSeq: 0,
     detachEventId: null as number | null,
@@ -526,6 +529,35 @@ export const useOlimpubStore = defineStore('olimpub', {
           pingReloadTimers.delete(key);
           if (eventId != null) void this.loadGame(eventId);
         }, 220)
+      );
+    },
+    /**
+     * Join HTTP 200 StateVersion: egyezéskor nincs GET. Eltérés vagy ismeretlen helyi verzió:
+     * egy GET, 0–800 ms véletlen késleltetéssel.
+     */
+    noteJoinClock(eventId: number | string, stateVersion: number | null, serverUtcNow = '') {
+      if (serverUtcNow) this.serverUtcNow = serverUtcNow;
+      this.scheduleVersionReload(eventId, stateVersion);
+    },
+    scheduleVersionReload(eventId: number | string, remoteVersion: number | null) {
+      const key = String(eventId);
+      const local = this.getGame(eventId).live.StateVersion || 0;
+      const pending = versionReloadTimers.get(key);
+      if (remoteVersion != null && remoteVersion > 0 && local > 0 && remoteVersion === local) {
+        if (pending) {
+          window.clearTimeout(pending);
+          versionReloadTimers.delete(key);
+        }
+        return;
+      }
+      if (pending) window.clearTimeout(pending);
+      const delay = Math.floor(Math.random() * 801);
+      versionReloadTimers.set(
+        key,
+        window.setTimeout(() => {
+          versionReloadTimers.delete(key);
+          void this.loadGame(eventId);
+        }, delay)
       );
     },
     async loadMaster(force = false) {

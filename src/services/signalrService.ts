@@ -644,7 +644,10 @@ class EventLiveService {
         }
         const joinMeta = readJoinMeta(response.data);
         void import('src/stores/olimpub').then((mod) => {
-          mod.useOlimpubStore().noteJoinClock(join.eventId, joinMeta.stateVersion, joinMeta.serverUtcNow);
+          const noteJoin = mod.useOlimpubStore().noteJoinClock;
+          if (typeof noteJoin === 'function') {
+            noteJoin(join.eventId, joinMeta.stateVersion, joinMeta.serverUtcNow);
+          }
         });
         if (!this.connectionStillHolds(connectionId)) {
           lastError = new Error('SignalR kapcsolat megszakadt a join közben.');
