@@ -379,6 +379,7 @@ function startLocal(url: string, item: ApSetlistItem, fadeSec: number, token: nu
       if (token !== generation) return;
       deckState.phase = 'error';
       deckState.message = 'A hangfájl nem tölthető be erről az URL-ről.';
+      console.warn('[Afterparty deck] blob load failed', { url });
       player.dispose();
       gain.dispose();
     },

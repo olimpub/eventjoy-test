@@ -1,5 +1,8 @@
+import { decodeDisplayText } from 'src/utils/appVersions';
 import type {
   ApCallerRole,
+  ApCatalogTrack,
+  ApPoolItem,
   ApReactionValue,
   ApSession,
   ApSessionStatus,
@@ -38,13 +41,13 @@ function numOrNull(value: unknown): number | null {
 }
 
 function text(value: unknown): string {
-  return value == null ? '' : String(value);
+  return value == null ? '' : decodeDisplayText(String(value));
 }
 
 function textOrNull(value: unknown): string | null {
   if (value == null) return null;
-  const s = String(value);
-  return s.trim() ? s : null;
+  const s = decodeDisplayText(String(value)).trim();
+  return s ? s : null;
 }
 
 export function asSessionStatus(value: unknown): ApSessionStatus {
@@ -132,6 +135,12 @@ export function readSetlistItem(
   let localFilePath = hasPath ? textOrNull(rec.LocalFilePath) : null;
   if (!localFilePath && hasOwn(track, 'LocalFilePath')) {
     localFilePath = textOrNull(track.LocalFilePath);
+  }
+  if (!localFilePath && role === 'dj' && hasOwn(rec, 'MediaBlobUrl')) {
+    localFilePath = textOrNull(rec.MediaBlobUrl);
+  }
+  if (!localFilePath && role === 'dj' && hasOwn(track, 'MediaBlobUrl')) {
+    localFilePath = textOrNull(track.MediaBlobUrl);
   }
   if (!hasPath && role === 'dj' && maps?.pathByItem[id]) {
     localFilePath = maps.pathByItem[id] ?? localFilePath;
@@ -266,6 +275,79 @@ export function playableHttpUrl(path: string | null | undefined): string | null 
   const value = String(path || '').trim();
   if (/^https?:\/\//i.test(value)) return value;
   return null;
+}
+
+export type ApSetlistPlaybackPatch = {
+  itemId: number;
+  localFilePath: string | null;
+  sourceType: ApSourceType | null;
+  youTubeVideoId: string | null;
+};
+
+export function readSetlistPlaybackPatch(payload: Record<string, unknown>): ApSetlistPlaybackPatch | null {
+  const itemId = numOrNull(payload.SetlistItemId);
+  if (itemId == null) return null;
+  const local = textOrNull(payload.LocalFilePath);
+  const blob = textOrNull(payload.MediaBlobUrl);
+  const localFilePath = playableHttpUrl(local) ?? playableHttpUrl(blob);
+  const sourceType = hasOwn(payload, 'SourceType') ? asSourceType(payload.SourceType) : null;
+  const youTubeVideoId = hasOwn(payload, 'YouTubeVideoId') ? textOrNull(payload.YouTubeVideoId) : null;
+  if (!localFilePath && !sourceType && !youTubeVideoId) return null;
+  return { itemId, localFilePath, sourceType, youTubeVideoId };
+}
+
+export function patchSetlistItemPlayback(
+  item: ApSetlistItem | null,
+  patch: ApSetlistPlaybackPatch
+): ApSetlistItem | null {
+  if (!item || item.Id !== patch.itemId) return item;
+  const next: ApSetlistItem = { ...item };
+  if (patch.sourceType) next.SourceType = patch.sourceType;
+  if (patch.localFilePath) next.LocalFilePath = patch.localFilePath;
+  if (patch.youTubeVideoId) next.YouTubeVideoId = patch.youTubeVideoId;
+  return next;
+}
+
+function normTrackKey(artist: string, title: string): string {
+  return `${artist.trim().toLowerCase()}|${title.trim().toLowerCase()}`;
+}
+
+export function enrichSetlistItemForPlay(
+  item: ApSetlistItem,
+  ctx: {
+    pathByItem: Record<number, string>;
+    catalog: ApCatalogTrack[];
+    poolItems: ApPoolItem[];
+  }
+): ApSetlistItem {
+  let localFilePath = item.LocalFilePath;
+  let sourceType = item.SourceType;
+  if (!playableHttpUrl(localFilePath) && ctx.pathByItem[item.Id]) {
+    localFilePath = ctx.pathByItem[item.Id];
+  }
+  if (!playableHttpUrl(localFilePath)) {
+    const key = normTrackKey(item.Artist, item.Title);
+    const catalogRow =
+      ctx.catalog.find((row) => normTrackKey(row.Artist, row.Title) === key) ??
+      ctx.poolItems
+        .map((pool) => {
+          const cat = ctx.catalog.find((row) => row.Id === pool.CatalogTrackId);
+          return cat && normTrackKey(pool.Artist, pool.Title) === key ? cat : null;
+        })
+        .find((row): row is ApCatalogTrack => row != null);
+    const blob = catalogRow?.MediaBlobUrl?.trim();
+    if (blob && playableHttpUrl(blob)) {
+      localFilePath = blob;
+      if (sourceType === 'Text') sourceType = 'Local';
+    }
+  }
+  if (
+    localFilePath === item.LocalFilePath &&
+    sourceType === item.SourceType
+  ) {
+    return item;
+  }
+  return { ...item, LocalFilePath: localFilePath, SourceType: sourceType };
 }
 
 export function mergePingBody(raw: unknown): Record<string, unknown> {

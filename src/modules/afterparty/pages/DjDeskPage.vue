@@ -30,14 +30,21 @@
 
     <div v-else class="ap-desk__grid">
       <section class="ap-panel ap-glass">
-        <div class="ap-deck ap-deck--glow">
+        <div class="ap-deck ap-deck--glow ap-now--hero">
           <p class="ap-kicker">Most szól</p>
           <h2>{{ store.nowPlaying?.Title || 'Nincs indított szám' }}</h2>
           <p class="ap-muted">{{ store.nowPlaying?.Artist || 'A lejátszás csak ezen a gépen szól.' }}</p>
           <span v-if="store.nowPlaying" class="ap-source" :class="sourceClass(store.nowPlaying.SourceType)">
             {{ sourceLabel(store.nowPlaying.SourceType) }}
           </span>
-          <p v-if="deckState.message" class="ap-deck__msg">{{ deckState.message }}</p>
+          <p
+            v-if="deckState.message"
+            class="ap-deck__msg"
+            :class="{ 'is-error': deckState.phase === 'error', 'is-blocked': deckState.phase === 'blocked' }"
+            role="status"
+          >
+            {{ deckState.message }}
+          </p>
           <div class="ap-yt" :class="{ 'is-on': deckState.kind === 'youtube' }">
             <div ref="ytHost" class="ap-yt__frame" />
           </div>
@@ -434,7 +441,11 @@ watch(
   (id, prev) => {
     if (!followDeck.value || id == null || id === prev || !store.nowPlaying) return;
     primeDeck();
-    void playDeckItem(store.nowPlaying, store.crossfadeSeconds, onTrackEnded);
+    void playDeckItem(
+      store.enrichSetlistItemForPlay(store.nowPlaying),
+      store.crossfadeSeconds,
+      onTrackEnded
+    );
   }
 );
 
@@ -593,7 +604,7 @@ async function playRow(item: ApSetlistItem) {
       await store.change('Ap.SetPlaying', { SetlistItemId: item.Id });
     }
     const live = store.nowPlaying?.Id === item.Id ? store.nowPlaying : item;
-    await playDeckItem(live, store.crossfadeSeconds, onTrackEnded);
+    await playDeckItem(store.enrichSetlistItemForPlay(live), store.crossfadeSeconds, onTrackEnded);
   });
 }
 
@@ -902,12 +913,21 @@ onUnmounted(() => {
   padding: 0 12px;
 }
 
-.ap-desk__status button.is-on,
-.ap-play {
+.ap-desk__status button.is-on {
   background: linear-gradient(90deg, rgba(14, 165, 233, 0.9), rgba(20, 184, 166, 0.9));
   border: 0;
   color: white;
   font-weight: 750;
+}
+
+.ap-play {
+  background: linear-gradient(95deg, var(--ap-gold), #e8a82a 42%, var(--ap-teal));
+  border: 1px solid rgba(255, 247, 106, 0.45);
+  color: #0b1220;
+  font-weight: 800;
+  font-size: 0.95rem;
+  min-width: 88px;
+  box-shadow: 0 8px 24px rgba(245, 185, 66, 0.28);
 }
 
 .ap-desk__grid {
@@ -924,9 +944,14 @@ onUnmounted(() => {
   background: rgba(16, 25, 43, 0.9);
 }
 
+.ap-deck {
+  padding: 18px 18px 16px;
+  border-radius: var(--ap-radius);
+  margin-bottom: 12px;
+}
+
 .ap-deck--glow {
-  padding: 4px 4px 12px;
-  border-radius: 18px;
+  border-radius: calc(var(--ap-radius) - 4px);
 }
 
 .ap-yt-note {
@@ -1044,9 +1069,27 @@ onUnmounted(() => {
 }
 
 .ap-deck__msg {
-  margin: 10px 0 0;
-  color: var(--ap-gold);
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 185, 66, 0.35);
+  background: rgba(245, 185, 66, 0.1);
+  color: var(--ap-gold-soft);
+  font-size: 0.9rem;
   font-weight: 650;
+  line-height: 1.45;
+}
+
+.ap-deck__msg.is-blocked {
+  border-color: rgba(14, 165, 233, 0.4);
+  background: rgba(14, 165, 233, 0.1);
+  color: #7dd3fc;
+}
+
+.ap-deck__msg.is-error {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fda4af;
 }
 
 .ap-yt {
@@ -1070,7 +1113,18 @@ onUnmounted(() => {
   font-size: 0.85rem;
 }
 
-.ap-track,
+.ap-track {
+  width: 100%;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--ap-line);
+  border-radius: 16px;
+  background: rgba(7, 11, 20, 0.45);
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
 .ap-wish,
 .ap-catalog {
   width: 100%;
@@ -1097,7 +1151,11 @@ onUnmounted(() => {
   gap: 3px;
 }
 
-.ap-track.is-playing { outline: 1px solid rgba(14, 165, 233, 0.7); border-radius: 14px; padding: 10px; }
+.ap-track.is-playing {
+  border-color: rgba(245, 185, 66, 0.55);
+  background: linear-gradient(135deg, rgba(245, 185, 66, 0.12), rgba(14, 165, 233, 0.08));
+  box-shadow: 0 0 0 1px rgba(255, 247, 106, 0.12);
+}
 .ap-track.is-held { opacity: 0.62; }
 .ap-track.is-over { background: rgba(14, 165, 233, 0.08); }
 .ap-pill {
@@ -1146,13 +1204,27 @@ onUnmounted(() => {
 .ap-lib-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 0;
   margin: 10px 0 12px;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--ap-line);
+  background: rgba(7, 11, 20, 0.65);
+}
+
+.ap-lib-tabs .ap-touch {
+  flex: 1 1 120px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ap-muted);
+  font-weight: 650;
 }
 
 .ap-lib-tabs .is-on {
-  border-color: rgba(255, 247, 106, 0.55);
-  color: var(--ap-gold);
+  background: linear-gradient(95deg, rgba(245, 185, 66, 0.22), rgba(14, 165, 233, 0.18));
+  color: var(--ap-gold-soft);
+  box-shadow: inset 0 0 0 1px rgba(255, 247, 106, 0.25);
 }
 
 .ap-lib-filters {

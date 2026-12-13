@@ -10,6 +10,7 @@ import {
   unwrapApiPayload,
 } from 'src/utils/apiPayload';
 import { isAxiosNetworkError } from 'src/utils/networkStatus';
+import { decodeDisplayText } from 'src/utils/appVersions';
 import {
   asCallerRole,
   asRecord,
@@ -42,7 +43,9 @@ export type ApTrackUploadMeta = {
 
 function readApString(...values: unknown[]): string {
   for (const value of values) {
-    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (value == null) continue;
+    const text = decodeDisplayText(String(value)).trim();
+    if (text) return text;
   }
   return '';
 }

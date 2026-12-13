@@ -15,11 +15,15 @@ import {
 } from 'src/modules/afterparty/apApi';
 import {
   asWishChange,
+  enrichSetlistItemForPlay,
   mapWithCounts,
   mergePingBody,
   patchItemCounts,
+  patchSetlistItemPlayback,
+  playableHttpUrl,
   readSession,
   readSetlistItem,
+  readSetlistPlaybackPatch,
   readWish,
   sortWishes,
   upsertWish,
@@ -64,6 +68,7 @@ export const useAfterpartyStore = defineStore('afterparty', {
     loading: false,
     error: '',
     reactionByItem: {} as Record<number, ApReactionValue | null>,
+    pathByItem: {} as Record<number, string>,
     wishVoteByItem: {} as Record<number, boolean>,
     voteByWish: {} as Record<number, boolean>,
     resyncNonce: 0,
@@ -80,10 +85,11 @@ export const useAfterpartyStore = defineStore('afterparty', {
     status: (state) => state.session?.Status ?? null,
     crossfadeSeconds: (state) => state.session?.CrossfadeSeconds ?? 6,
     maps(state): ReactionMaps {
-      const pathByItem: Record<number, string> = {};
+      const pathByItem: Record<number, string> = { ...state.pathByItem };
       const rows = [state.nowPlaying, ...state.setlist, ...state.recentlyPlayed];
       for (const row of rows) {
-        if (row?.LocalFilePath) pathByItem[row.Id] = row.LocalFilePath;
+        const path = row?.LocalFilePath;
+        if (path && playableHttpUrl(path)) pathByItem[row.Id] = path;
       }
       return {
         reactionByItem: state.reactionByItem,
@@ -111,6 +117,7 @@ export const useAfterpartyStore = defineStore('afterparty', {
       this.loading = false;
       this.error = '';
       this.reactionByItem = {};
+      this.pathByItem = {};
       this.wishVoteByItem = {};
       this.voteByWish = {};
       this.highlightWishId = null;
@@ -125,7 +132,29 @@ export const useAfterpartyStore = defineStore('afterparty', {
         if (!item) continue;
         this.reactionByItem[item.Id] = item.MyReaction;
         this.wishVoteByItem[item.Id] = item.MyWishVote;
+        const path = item.LocalFilePath;
+        if (path && playableHttpUrl(path)) this.pathByItem[item.Id] = path;
       }
+    },
+
+    enrichSetlistItemForPlay(item: ApSetlistItem): ApSetlistItem {
+      return enrichSetlistItemForPlay(item, {
+        pathByItem: this.maps.pathByItem,
+        catalog: this.catalog,
+        poolItems: this.poolItems,
+      });
+    },
+
+    patchSetlistPlayback(patch: NonNullable<ReturnType<typeof readSetlistPlaybackPatch>>) {
+      if (patch.localFilePath) this.pathByItem[patch.itemId] = patch.localFilePath;
+      this.nowPlaying = patchSetlistItemPlayback(this.nowPlaying, patch);
+      this.setlist = this.setlist.map(
+        (row) => patchSetlistItemPlayback(row, patch) || row
+      );
+      this.recentlyPlayed = this.recentlyPlayed.map(
+        (row) => patchSetlistItemPlayback(row, patch) || row
+      );
+      this.rememberItems([this.nowPlaying, ...this.setlist, ...this.recentlyPlayed]);
     },
 
     rememberWishes(items: ApWish[]) {
@@ -144,6 +173,7 @@ export const useAfterpartyStore = defineStore('afterparty', {
       this.myWishCount = snapshot.MyWishCount;
       this.serverUtcNow = snapshot.ServerUtcNow;
       this.reactionByItem = {};
+      this.pathByItem = {};
       this.wishVoteByItem = {};
       this.voteByWish = {};
       this.rememberItems([snapshot.NowPlaying, ...snapshot.Setlist, ...snapshot.RecentlyPlayed]);
@@ -330,6 +360,8 @@ export const useAfterpartyStore = defineStore('afterparty', {
         this.wishes = sortWishes(this.wishes.map(paint));
         this.patchWishVoteOnSetlist(wishId, votes);
       }
+      const playback = readSetlistPlaybackPatch(payload);
+      if (playback) this.patchSetlistPlayback(playback);
       const created = readWish(payload.Wish, this.voteByWish, this.callerRole);
       if (created) {
         const before = this.wishes.some((row) => row.Id === created.Id);
@@ -421,12 +453,27 @@ export const useAfterpartyStore = defineStore('afterparty', {
 
     async addPoolToSetlist(poolItemId: number) {
       const result = await this.change('Ap.AddPoolToSetlist', { PoolItemId: poolItemId });
+      const itemId = nullableNumericId(result.SetlistItemId);
+      const known =
+        itemId != null &&
+        (this.nowPlaying?.Id === itemId || this.setlist.some((row) => row.Id === itemId));
+      if (itemId != null && !known && this.eventId != null) {
+        await this.load(this.eventId, { silent: true });
+      }
       await this.loadPool();
       return result;
     },
 
     async addCatalogToSetlist(catalogTrackId: number) {
-      return this.change('Ap.AddCatalogToSetlist', { CatalogTrackId: catalogTrackId });
+      const result = await this.change('Ap.AddCatalogToSetlist', { CatalogTrackId: catalogTrackId });
+      const itemId = nullableNumericId(result.SetlistItemId);
+      const known =
+        itemId != null &&
+        (this.nowPlaying?.Id === itemId || this.setlist.some((row) => row.Id === itemId));
+      if (itemId != null && !known && this.eventId != null) {
+        await this.load(this.eventId, { silent: true });
+      }
+      return result;
     },
 
     async importCatalogRows(rows: ApCatalogImportRow[], mode: 'upsert' | 'skip' = 'upsert') {
