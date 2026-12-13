@@ -213,6 +213,7 @@ import { useEventStore } from 'src/stores/event';
 import { useMasterDataStore } from 'src/stores/masterData';
 import { findEventStatus, type EventStatusTransition } from 'src/utils/eventFlow';
 import { nullableNumericId, readAxiosErrorMessage } from 'src/utils/apiPayload';
+import { afterpartyDeskPath } from 'src/utils/eventRoleNav';
 import { setEventStatus } from 'src/utils/eventChange';
 import { setOpCurrent } from 'src/modules/olimpub/opApi';
 import { fetchOpCurrent, type OpCurrentEvent } from 'src/modules/olimpub/opDevice';
@@ -488,6 +489,7 @@ const manageActions = computed(() => {
     { id: 'participants', label: 'Résztvevők', icon: 'sym_r_group', onClick: openParticipants },
     { id: 'quiz', label: 'Quiz', icon: 'sym_r_quiz', highlight: true, onClick: openQuiz },
     { id: 'quizmaster', label: 'Kvízmester', icon: 'sym_r_sports_esports', highlight: true, onClick: openQuizmaster },
+    { id: 'afterparty', label: 'Afterparty', icon: 'sym_r_equalizer', onClick: openAfterparty },
     { id: 'results', label: 'Eredmények', icon: 'sym_r_emoji_events', onClick: openResults },
     { id: 'display', label: 'Kivetítő', icon: 'sym_r_tv', onClick: openDisplay },
     { id: 'edit', label: 'Szerkesztés', icon: 'sym_r_edit_square', onClick: openWizard },
@@ -655,6 +657,13 @@ function openQuiz() {
 function openQuizmaster() {
   router.push({
     path: `/olimpub/event/${eventId.value}/quizmaster`,
+    query: route.query,
+  });
+}
+
+function openAfterparty() {
+  router.push({
+    path: afterpartyDeskPath(eventId.value),
     query: route.query,
   });
 }
