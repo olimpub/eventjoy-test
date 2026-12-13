@@ -36,7 +36,7 @@
 
       <div class="ad__body">
         <!-- ============ KATALÓGUS ============ -->
-        <div v-show="mode === 'catalog'" class="ad__pane ad__pane--catalog">
+        <div v-if="mode === 'catalog'" class="ad__pane ad__pane--catalog">
           <input
             v-model="catalogQuery"
             class="dk-field"
