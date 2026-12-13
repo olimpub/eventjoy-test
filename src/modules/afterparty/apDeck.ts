@@ -421,14 +421,7 @@ export async function playDeckItem(
     deckState.message = 'A Spotify lejátszás egy későbbi fázis. Most ugorhatsz, vagy lejátszottnak jelölheted.';
     return;
   }
-  if (item.SourceType === 'Text' || (item.SourceType !== 'Local' && item.SourceType !== 'YouTube')) {
-    stopLocal(0.2);
-    duckYouTube();
-    deckState.kind = 'text';
-    deckState.phase = 'blocked';
-    deckState.message = 'Ehhez a tételhez nincs lejátszható hang. Ugorj, vagy jelöld lejátszottnak.';
-    return;
-  }
+
   const url = playableHttpUrl(item.LocalFilePath);
   if (url) {
     const fromYouTube = deckState.kind === 'youtube' && yt != null;
@@ -437,6 +430,15 @@ export async function playDeckItem(
     deckState.kind = 'local';
     deckState.message = '';
     startLocal(url, item, fromYouTube ? fade : voice ? fade : 0.05, token);
+    return;
+  }
+
+  if (item.SourceType === 'Text' || (item.SourceType !== 'Local' && item.SourceType !== 'YouTube')) {
+    stopLocal(0.2);
+    duckYouTube();
+    deckState.kind = 'text';
+    deckState.phase = 'blocked';
+    deckState.message = 'Ehhez a tételhez nincs lejátszható hang. Ugorj, vagy jelöld lejátszottnak.';
     return;
   }
 

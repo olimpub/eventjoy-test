@@ -302,8 +302,12 @@ export function patchSetlistItemPlayback(
 ): ApSetlistItem | null {
   if (!item || item.Id !== patch.itemId) return item;
   const next: ApSetlistItem = { ...item };
-  if (patch.sourceType) next.SourceType = patch.sourceType;
-  if (patch.localFilePath) next.LocalFilePath = patch.localFilePath;
+  if (patch.localFilePath) {
+    next.LocalFilePath = patch.localFilePath;
+    next.SourceType = 'Local';
+  } else if (patch.sourceType) {
+    next.SourceType = patch.sourceType;
+  }
   if (patch.youTubeVideoId) next.YouTubeVideoId = patch.youTubeVideoId;
   return next;
 }
@@ -327,18 +331,22 @@ export function enrichSetlistItemForPlay(
   }
   if (!playableHttpUrl(localFilePath)) {
     const key = normTrackKey(item.Artist, item.Title);
+    const titleKey = item.Title.trim().toLowerCase();
+    const poolRow =
+      ctx.poolItems.find((row) => normTrackKey(row.Artist, row.Title) === key) ??
+      ctx.poolItems.find((row) => row.Title.trim().toLowerCase() === titleKey);
     const catalogRow =
       ctx.catalog.find((row) => normTrackKey(row.Artist, row.Title) === key) ??
-      ctx.poolItems
-        .map((pool) => {
-          const cat = ctx.catalog.find((row) => row.Id === pool.CatalogTrackId);
-          return cat && normTrackKey(pool.Artist, pool.Title) === key ? cat : null;
-        })
-        .find((row): row is ApCatalogTrack => row != null);
-    const blob = catalogRow?.MediaBlobUrl?.trim();
+      (poolRow
+        ? ctx.catalog.find((row) => row.Id === poolRow.CatalogTrackId) ?? null
+        : null);
+    const blob =
+      poolRow?.MediaBlobUrl?.trim() ||
+      catalogRow?.MediaBlobUrl?.trim() ||
+      null;
     if (blob && playableHttpUrl(blob)) {
       localFilePath = blob;
-      if (sourceType === 'Text') sourceType = 'Local';
+      sourceType = 'Local';
     }
   }
   if (

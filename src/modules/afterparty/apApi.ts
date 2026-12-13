@@ -302,6 +302,10 @@ function readPoolItem(raw: unknown): ApPoolItem | null {
     Notes: readApString(rec.Notes) || null,
     CreatedAt: String(rec.CreatedAt || ''),
     InSetlist: Boolean(rec.InSetlist),
+    MediaBlobUrl:
+      rec.MediaBlobUrl === null || rec.MediaBlobUrl === undefined
+        ? null
+        : readApString(rec.MediaBlobUrl) || null,
   };
 }
 

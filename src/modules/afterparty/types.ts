@@ -129,6 +129,7 @@ export interface ApPoolItem {
   Notes: string | null;
   CreatedAt: string;
   InSetlist: boolean;
+  MediaBlobUrl?: string | null;
 }
 
 export type ApCatalogSearchParams = {
