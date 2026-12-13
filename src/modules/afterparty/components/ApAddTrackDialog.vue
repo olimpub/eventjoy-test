@@ -36,7 +36,7 @@
 
       <div class="ad__body">
         <!-- ============ KATALÓGUS ============ -->
-        <div v-if="mode === 'catalog'" class="ad__pane">
+        <div v-show="mode === 'catalog'" class="ad__pane ad__pane--catalog">
           <input
             v-model="catalogQuery"
             class="dk-field"
@@ -76,42 +76,44 @@
             Nincs találat a szűrőkre.
           </p>
 
-          <article v-for="track in store.catalog" :key="track.Id" class="ad-row">
-            <div class="ad-row__main">
-              <p class="ad-row__title">{{ catalogLine(track) }}</p>
-              <p class="ad-row__sub">
-                {{ track.EraLabelHu }} · {{ track.GenreLabelHu }}
-                <span v-if="track.PopularityScore != null" class="ap-pill ap-pill--pop">{{ track.PopularityScore }}</span>
-                <span v-if="track.IsHungarian" class="ap-pill">HU</span>
-                <span v-if="track.InEventPool" class="ap-pill is-pool">Poolban</span>
-                <span v-if="track.MediaBlobUrl" class="ap-source is-local">Local</span>
-              </p>
-            </div>
-            <div class="ad-row__actions">
-              <button
-                type="button"
-                class="dk-btn"
-                :disabled="busy || track.InEventPool"
-                @click="run(() => store.addCatalogToPool(track.Id), 'Poolba téve.')"
-              >
-                Poolba
-              </button>
-              <button type="button" class="dk-btn dk-btn--accent" :disabled="busy" @click="addCatalog(track.Id)">
-                <q-icon name="sym_r_playlist_add" size="20px" />
-                Setlistre
-              </button>
-            </div>
-          </article>
+          <div class="ad__list" role="list" aria-label="Katalógus találatok">
+            <article v-for="track in store.catalog" :key="track.Id" class="ad-row" role="listitem">
+              <div class="ad-row__main">
+                <p class="ad-row__title">{{ catalogLine(track) }}</p>
+                <p class="ad-row__sub">
+                  {{ track.EraLabelHu }} · {{ track.GenreLabelHu }}
+                  <span v-if="track.PopularityScore != null" class="ap-pill ap-pill--pop">{{ track.PopularityScore }}</span>
+                  <span v-if="track.IsHungarian" class="ap-pill">HU</span>
+                  <span v-if="track.InEventPool" class="ap-pill is-pool">Poolban</span>
+                  <span v-if="track.MediaBlobUrl" class="ap-source is-local">Local</span>
+                </p>
+              </div>
+              <div class="ad-row__actions">
+                <button
+                  type="button"
+                  class="dk-btn"
+                  :disabled="busy || track.InEventPool"
+                  @click="run(() => store.addCatalogToPool(track.Id), 'Poolba téve.')"
+                >
+                  Poolba
+                </button>
+                <button type="button" class="dk-btn dk-btn--accent" :disabled="busy" @click="addCatalog(track.Id)">
+                  <q-icon name="sym_r_playlist_add" size="20px" />
+                  Setlistre
+                </button>
+              </div>
+            </article>
 
-          <button
-            v-if="canLoadMoreCatalog"
-            type="button"
-            class="dk-btn ad__more"
-            :disabled="busy || store.catalogLoading"
-            @click="loadMoreCatalog"
-          >
-            További találatok ({{ store.catalog.length }} / {{ store.catalogTotal }})
-          </button>
+            <button
+              v-if="canLoadMoreCatalog"
+              type="button"
+              class="dk-btn ad__more"
+              :disabled="busy || store.catalogLoading"
+              @click="loadMoreCatalog"
+            >
+              További találatok ({{ store.catalog.length }} / {{ store.catalogTotal }})
+            </button>
+          </div>
         </div>
 
         <!-- ============ POOL ============ -->
@@ -510,23 +512,43 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 .ad__body {
   flex: 1 1 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   margin: 0 -18px;
   padding: 0 18px calc(18px + env(safe-area-inset-bottom));
+  overflow: hidden;
+}
+
+.ad__pane--catalog {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.ad__list {
+  flex: 1 1 auto;
+  min-height: 160px;
+  max-height: min(52vh, 520px);
+  margin-top: 4px;
+  padding-right: 2px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .ad__more {
   width: 100%;
-  margin: 8px 0 4px;
+  margin: 4px 0 2px;
 }
 
 .ad__pane {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
 }
 
 .ad__filters {
