@@ -213,3 +213,144 @@
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
+/* Dialógusok a q-dialog teleport miatt az .ap-scope-on kívül élnek – ugyanazok a tokenek. */
+.ap-dialog {
+  --ap-bg: #070a14;
+  --ap-ink: #f8fafc;
+  --ap-muted: #94a3b8;
+  --ap-line: rgba(248, 250, 252, 0.12);
+  --ap-cyan: #0ea5e9;
+  --ap-teal: #14b8a6;
+  --ap-gold: #f5b942;
+  --ap-gold-soft: #fff76a;
+  --ap-like: #34d399;
+  --ap-dislike: #fb7185;
+  --ap-panel: rgba(12, 16, 28, 0.94);
+  color: var(--ap-ink);
+  font-family: 'Poppins', 'Inter', system-ui, sans-serif;
+}
+
+/* ---------- DJ pult: közös gombok (glass) ---------- */
+.dk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ap-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.025));
+  color: var(--ap-ink);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dk-btn:not(:disabled):hover {
+  border-color: rgba(245, 185, 66, 0.4);
+}
+
+.dk-btn:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+.dk-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.dk-btn:focus-visible,
+.dk-icon:focus-visible {
+  outline: 2px solid var(--ap-gold-soft);
+  outline-offset: 2px;
+}
+
+.dk-btn--accent {
+  border: 1px solid rgba(255, 247, 106, 0.45);
+  background: linear-gradient(95deg, var(--ap-gold), #e8a82a 45%, var(--ap-teal));
+  color: #0b1220;
+  box-shadow: 0 6px 20px rgba(245, 185, 66, 0.25);
+}
+
+.dk-btn--accent:not(:disabled):hover {
+  border-color: rgba(255, 247, 106, 0.8);
+  box-shadow: 0 8px 26px rgba(245, 185, 66, 0.36);
+}
+
+.dk-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border-radius: 11px;
+  border: 1px solid var(--ap-line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ap-ink);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.dk-icon:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dk-icon:not(:disabled):active {
+  transform: scale(0.93);
+}
+
+.dk-icon:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.dk-icon.is-on {
+  color: var(--ap-gold-soft);
+  border-color: rgba(245, 185, 66, 0.5);
+  background: rgba(245, 185, 66, 0.14);
+}
+
+.dk-icon--play {
+  color: #0b1220;
+  border-color: rgba(255, 247, 106, 0.5);
+  background: linear-gradient(135deg, var(--ap-gold-soft), var(--ap-gold));
+}
+
+.dk-icon--play:not(:disabled):hover {
+  background: linear-gradient(135deg, #fffb9a, #f7c65c);
+}
+
+.dk-icon--danger:not(:disabled):hover {
+  color: #fecdd3;
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.14);
+}
+
+.dk-field {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--ap-line);
+  border-radius: 12px;
+  background: rgba(3, 6, 14, 0.7);
+  color: var(--ap-ink);
+  font-size: 0.9rem;
+}
+
+.dk-field:focus {
+  outline: none;
+  border-color: rgba(245, 185, 66, 0.55);
+  box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dk-btn,
+  .dk-icon {
+    transition: none;
+  }
+}

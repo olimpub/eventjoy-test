@@ -459,20 +459,29 @@ export async function importApCatalog(
   return { imported, skipped, errors };
 }
 
-export async function fetchApTracks(eventId: number, query?: string, sourceType?: string): Promise<ApTrack[]> {
+export async function fetchApTracks(
+  eventId: number,
+  query?: string,
+  sourceType?: string,
+  options?: { quiet?: boolean }
+): Promise<ApTrack[]> {
   const params: Record<string, string> = {};
   const q = String(query || '').trim();
   if (q) params.q = q;
   if (sourceType) params.sourceType = sourceType;
   try {
     const response = await api.get(`/ap/tracks/${eventId}`, { params, skipErrorNotify: true });
-    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A katalógus nem tölthető be.');
+    if (readApiReturnValue(response.data) < 0) {
+      if (options?.quiet) return [];
+      failAp(response.data, 'A katalógus nem tölthető be.');
+    }
     const payload = readApEnvelope(response.data);
     const rows = Array.isArray(payload.Tracks) ? payload.Tracks : [];
     return rows
       .map((row) => readTrack(row))
       .filter((row): row is ApTrack => row != null);
   } catch (error) {
+    if (options?.quiet) return [];
     if (error instanceof Error && !('response' in error)) throw error;
     const message = readAxiosErrorMessage(error, 'A katalógus nem tölthető be.');
     toastAp(message);

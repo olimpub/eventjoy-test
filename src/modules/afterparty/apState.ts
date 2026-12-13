@@ -252,6 +252,21 @@ export function reorderSkippingLocked(items: ApSetlistItem[], fromId: number, to
   return unchanged ? null : ordered;
 }
 
+/** Setlist sor mozgatható-e (Fel/Le): nem zárolt és még nem lejátszott/átugrott. */
+export function isMovableRow(item: ApSetlistItem): boolean {
+  return !item.Locked && item.Status !== 'Played' && item.Status !== 'Skipped';
+}
+
+/** A fölötte (-1) / alatta (+1) lévő, legközelebbi mozgatható sor azonosítója. Zárolt sorokat átugorja. */
+export function neighborMovableId(items: ApSetlistItem[], id: number, direction: -1 | 1): number | null {
+  const index = items.findIndex((row) => row.Id === id);
+  if (index < 0 || !isMovableRow(items[index])) return null;
+  for (let i = index + direction; i >= 0 && i < items.length; i += direction) {
+    if (isMovableRow(items[i])) return items[i].Id;
+  }
+  return null;
+}
+
 export function patchItemCounts(
   item: ApSetlistItem | null,
   setlistItemId: number,

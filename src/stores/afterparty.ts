@@ -476,6 +476,50 @@ export const useAfterpartyStore = defineStore('afterparty', {
       return result;
     },
 
+    /**
+     * Kívánság elfogadása a DJ által választott forrással: ha nincs a forrásnak megfelelő esemény-track,
+     * létrehozza (`Ap.CreateTrack`, explicit `SourceType`), majd `Ap.AcceptWish` a `TrackId`-val.
+     */
+    async acceptWishWithSource(
+      wish: ApWish,
+      option: {
+        source: 'Local' | 'Spotify' | 'YouTube';
+        trackId: number | null;
+        localFilePath: string | null;
+        spotifyTrackId: string | null;
+        youTubeVideoId: string | null;
+      },
+      names: { title: string; artist: string }
+    ) {
+      let trackId = option.trackId;
+      if (trackId == null) {
+        const created = await this.change('Ap.CreateTrack', {
+          Title: names.title,
+          Artist: names.artist || undefined,
+          SourceType: option.source,
+          LocalFilePath: option.source === 'Local' ? option.localFilePath : undefined,
+          SpotifyTrackId: option.source === 'Spotify' ? option.spotifyTrackId : undefined,
+          YouTubeVideoId: option.source === 'YouTube' ? option.youTubeVideoId : undefined,
+        });
+        trackId = createdTrackId(created);
+      }
+      const result = await this.change('Ap.AcceptWish', {
+        WishId: wish.Id,
+        TrackId: trackId ?? undefined,
+        Title: names.title,
+        Artist: names.artist || undefined,
+        LocalFilePath: trackId == null && option.source === 'Local' ? option.localFilePath : undefined,
+      });
+      const itemId = nullableNumericId(result.SetlistItemId);
+      const known =
+        itemId != null &&
+        (this.nowPlaying?.Id === itemId || this.setlist.some((row) => row.Id === itemId));
+      if (itemId != null && !known && this.eventId != null) {
+        await this.load(this.eventId, { silent: true });
+      }
+      return result;
+    },
+
     async importCatalogRows(rows: ApCatalogImportRow[], mode: 'upsert' | 'skip' = 'upsert') {
       const id = this.eventId;
       if (id == null) throw new Error('Hiányzó esemény.');

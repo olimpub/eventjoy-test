@@ -5,7 +5,7 @@
         <p class="ap-kicker">EventJoy · Afterparty</p>
         <h1>DJ pult</h1>
       </div>
-      <div class="ap-desk__status">
+      <div class="ap-desk__status" role="group" aria-label="Szesszió állapota">
         <button
           v-for="status in statuses"
           :key="status"
@@ -19,9 +19,19 @@
         </button>
       </div>
       <div class="ap-desk__links">
-        <button type="button" class="ap-touch ap-link" @click="openFloor">Telefon</button>
-        <button type="button" class="ap-touch ap-link" @click="openDisplay">Kivetítő</button>
-        <button type="button" class="ap-touch ap-link" @click="goBack">Vissza</button>
+        <button type="button" class="dk-btn" @click="openFloor">Telefon</button>
+        <button type="button" class="dk-btn" @click="openDisplay">Kivetítő</button>
+        <button
+          type="button"
+          class="dk-icon"
+          aria-label="Beállítások"
+          title="Beállítások"
+          :disabled="!store.session"
+          @click.stop="openSettings"
+        >
+          <q-icon name="sym_r_tune" size="22px" />
+        </button>
+        <button type="button" class="dk-btn" @click="goBack">Vissza</button>
       </div>
     </header>
 
@@ -29,304 +39,189 @@
     <p v-else-if="store.error && !store.session" class="ap-desk__note">{{ store.error }}</p>
 
     <div v-else class="ap-desk__grid">
-      <section class="ap-panel ap-glass">
-        <div class="ap-deck ap-deck--glow ap-now--hero">
-          <p class="ap-kicker">Most szól</p>
-          <h2>{{ store.nowPlaying?.Title || 'Nincs indított szám' }}</h2>
-          <p class="ap-muted">{{ store.nowPlaying?.Artist || 'A lejátszás csak ezen a gépen szól.' }}</p>
-          <span v-if="store.nowPlaying" class="ap-source" :class="sourceClass(store.nowPlaying.SourceType)">
-            {{ sourceLabel(store.nowPlaying.SourceType) }}
-          </span>
-          <p
-            v-if="deckState.message"
-            class="ap-deck__msg"
-            :class="{ 'is-error': deckState.phase === 'error', 'is-blocked': deckState.phase === 'blocked' }"
-            role="status"
-          >
-            {{ deckState.message }}
-          </p>
-          <div class="ap-yt" :class="{ 'is-on': deckState.kind === 'youtube' }">
-            <div ref="ytHost" class="ap-yt__frame" />
-          </div>
-          <div class="ap-deck__controls">
-            <button type="button" class="ap-touch ap-play" :disabled="busy" @click="onDeckPlay">
-              {{ deckState.phase === 'playing' ? 'Szól' : 'Play' }}
-            </button>
-            <button type="button" class="ap-touch" :disabled="busy" @click="onTogglePause">Szünet</button>
-            <button type="button" class="ap-touch" :disabled="busy || !store.nowPlaying" @click="onNext">Következő</button>
-            <button type="button" class="ap-touch" :disabled="busy || !store.nowPlaying" @click="markCurrentPlayed">Lejátszva</button>
-            <label class="ap-vol">
-              Hangerő
-              <input type="range" min="0" max="100" :value="Math.round(deckState.volume * 100)" @input="onVolume" />
-            </label>
-          </div>
+      <!-- ============ BAL: KEVERŐPULT (>= 50%) ============ -->
+      <section class="ap-desk__mixer" aria-label="Keverőpult">
+        <ApMixerConsole
+          :deck-state="deckState"
+          :now-playing="store.nowPlaying"
+          :next-track="nextQueued"
+          :crossfade-seconds="store.crossfadeSeconds"
+          :spotify-connected="spotifyState.connected"
+          :spotify-status="spotifyStatusText"
+          :vu-level="vuLevel.master"
+          :vu-deck="vuDeck"
+          :crossfader="mixState.crossfader"
+          :crossfading="mixState.crossfading"
+          :active-deck="mixState.activeDeck"
+          :gain-a="mixState.trim.a"
+          :gain-b="mixState.trim.b"
+          :slots="deckSlots"
+          :progress="progress"
+          :disabled="busy"
+          @play="onMixerPlay"
+          @pause="onTogglePause"
+          @next="onNext"
+          @volume="setDeckVolume"
+          @crossfader="setCrossfader"
+          @seek="onSeek"
+          @cue="onCue"
+          @deck-play="onDeckButton"
+          @gain-a="setDeckTrim($event, 'a')"
+          @gain-b="setDeckTrim($event, 'b')"
+          @spotify-connect="onSpotifyConnect"
+          @yt-host="mountDeckHost"
+        />
+        <p v-if="spotifyState.premiumHint" class="ap-deck__msg is-blocked" role="note">{{ PREMIUM_NOTE }}</p>
+        <p v-else-if="spotifyNeeded && !spotifyState.connected" class="ap-deck__msg is-blocked" role="note">
+          A setlistben Spotify szám van – csatlakozz a keverőpulton a lejátszáshoz (Spotify Premium fiók kell).
+        </p>
+        <div class="ap-desk__mixer-extra">
+          <button type="button" class="dk-btn" :disabled="busy || !store.nowPlaying" @click="markCurrentPlayed">
+            Lejátszva
+          </button>
+          <span class="ap-muted">A lejátszás csak ezen a gépen szól.</span>
         </div>
-
-        <div class="ap-list-head">
-          <h3>Setlist</h3>
-          <span class="ap-muted">A zárolt sor a helyén marad.</span>
-        </div>
-        <article
-          v-for="item in rows"
-          :key="item.Id"
-          class="ap-track"
-          :class="{
-            'is-playing': item.Status === 'Playing',
-            'is-held': item.Status === 'Held',
-            'is-locked': item.Locked,
-            'is-over': dragOverId === item.Id,
-          }"
-          :draggable="canDrag(item)"
-          @dragstart="onDragStart(item, $event)"
-          @dragover.prevent="onDragOver(item)"
-          @drop.prevent="onDrop(item)"
-          @dragend="dragId = null"
-        >
-          <div>
-            <strong>{{ item.Title }}</strong>
-            <span>{{ item.Artist || 'Ismeretlen előadó' }}</span>
-            <span class="ap-source" :class="sourceClass(item.SourceType)">{{ sourceLabel(item.SourceType) }}</span>
-            <span class="ap-pill">{{ item.Status }}</span>
-            <span v-if="item.Locked" class="ap-pill">Zárolt</span>
-            <span class="ap-muted">{{ item.LikeCount }} like · {{ item.DislikeCount }} dislike</span>
-          </div>
-          <div class="ap-track__actions">
-            <button type="button" class="ap-touch" :disabled="busy || item.Status === 'Playing'" @click="playRow(item)">Play</button>
-            <button type="button" class="ap-touch" :disabled="busy || item.Locked" @click="skipRow(item)">Skip</button>
-            <button type="button" class="ap-touch" :disabled="busy || !canHold(item)" @click="holdRow(item)">
-              {{ item.Status === 'Held' ? 'Felold' : 'Hold' }}
-            </button>
-            <button type="button" class="ap-touch" :disabled="busy" @click="lockRow(item)">
-              {{ item.Locked ? 'Unlock' : 'Lock' }}
-            </button>
-            <button type="button" class="ap-touch" :disabled="busy || item.Status === 'Playing' || item.Locked" @click="deleteRow(item)">
-              Törlés
-            </button>
-          </div>
-        </article>
-        <p v-if="!rows.length" class="ap-muted">A setlist üres. Keress a katalógusban, vagy vegyél fel egy számot.</p>
       </section>
 
-      <aside class="ap-panel ap-glass">
-        <h3>Kívánságok</h3>
-        <p class="ap-muted">Csak az elfogadás teszi a kívánságot számmá. A szavazat nem rendezi a listát.</p>
-        <article v-for="wish in store.pendingWishes" :key="wish.Id" class="ap-wish">
-          <div>
-            <strong>{{ wishTitle(wish) }}</strong>
-            <span>{{ wish.RequestedByName || 'Valaki' }} · {{ wish.VoteCount }} szavazat</span>
-            <span class="ap-source" :class="sourceClass(wish.SourceType)">{{ sourceLabel(wish.SourceType) }}</span>
-          </div>
-          <div class="ap-track__actions">
-            <button type="button" class="ap-touch ap-play" :disabled="busy" @click="acceptWish(wish)">Elfogad</button>
-            <button type="button" class="ap-touch" :disabled="busy" @click="rejectWish(wish)">Elutasít</button>
-          </div>
-        </article>
-        <p v-if="!store.pendingWishes.length" class="ap-muted">Nincs függő kívánság.</p>
+      <!-- ============ JOBB: TABOK ============ -->
+      <section class="ap-desk__side ap-glass">
+        <div class="ap-tabs" role="tablist" aria-label="DJ lista">
+          <button
+            id="ap-tab-setlist"
+            type="button"
+            role="tab"
+            class="ap-tabs__tab"
+            :class="{ 'is-on': activeTab === 'setlist' }"
+            :aria-selected="activeTab === 'setlist'"
+            aria-controls="ap-panel-setlist"
+            @click="activeTab = 'setlist'"
+          >
+            <q-icon name="sym_r_queue_music" size="20px" />
+            Setlist
+            <span class="ap-tabs__count">{{ rows.length }}</span>
+          </button>
+          <button
+            id="ap-tab-wishes"
+            type="button"
+            role="tab"
+            class="ap-tabs__tab"
+            :class="{ 'is-on': activeTab === 'wishes' }"
+            :aria-selected="activeTab === 'wishes'"
+            aria-controls="ap-panel-wishes"
+            @click="activeTab = 'wishes'"
+          >
+            <q-icon name="sym_r_favorite" size="20px" />
+            Kívánságok
+            <span class="ap-tabs__count" :class="{ 'is-alert': store.pendingWishes.length }">
+              {{ store.pendingWishes.length }}
+            </span>
+          </button>
+        </div>
 
-        <section class="ap-library ap-glass">
-          <h3>Zenei könyvtár</h3>
-          <div class="ap-lib-tabs">
-            <button
-              type="button"
-              class="ap-touch"
-              :class="{ 'is-on': libTab === 'catalog' }"
-              @click="libTab = 'catalog'"
-            >
-              Könyvtár
-            </button>
-            <button
-              type="button"
-              class="ap-touch"
-              :class="{ 'is-on': libTab === 'pool' }"
-              @click="openPoolTab"
-            >
-              Esemény pool
-            </button>
-          </div>
-          <p class="ap-muted ap-lib-hint">
-            A zenetár import a Sysadmin → Zenetár menüben történik.
-          </p>
+        <div
+          v-if="activeTab === 'setlist'"
+          id="ap-panel-setlist"
+          class="ap-desk__panel"
+          role="tabpanel"
+          aria-labelledby="ap-tab-setlist"
+        >
+          <ApSetlistPanel
+            :rows="rows"
+            :busy="busy"
+            @add="openAddDialog"
+            @play="playRow"
+            @skip="skipRow"
+            @hold="holdRow"
+            @lock="lockRow"
+            @delete="deleteRow"
+            @move="moveRow"
+          />
+        </div>
 
-          <div v-if="libTab === 'catalog'" class="ap-lib-pane">
-            <input v-model="catalogQuery" class="ap-field" placeholder="Keresés: előadó, cím, műfaj…" @input="onCatalogSearch" />
-            <div class="ap-lib-filters">
-              <label class="ap-lib-chip">
-                <input v-model="catalogHungarianOnly" type="checkbox" @change="runCatalogSearch" />
-                Magyar
-              </label>
-              <select v-model="catalogEra" class="ap-field ap-field--inline" @change="runCatalogSearch">
-                <option value="">Minden korszak</option>
-                <option v-for="era in eraOptions" :key="era.Code" :value="era.Code">{{ era.LabelHu }}</option>
-              </select>
-              <select v-model="catalogGenre" class="ap-field ap-field--inline" @change="runCatalogSearch">
-                <option value="">Minden műfaj</option>
-                <option v-for="genre in genreOptions" :key="genre.Code" :value="genre.Code">{{ genre.LabelHu }}</option>
-              </select>
-              <select v-model="catalogSort" class="ap-field ap-field--inline" @change="runCatalogSearch">
-                <option value="artist">Rendezés: alapértelmezett</option>
-                <option value="popularity">Rendezés: népszerűség</option>
-              </select>
-            </div>
-            <p v-if="store.catalogLoading" class="ap-muted">Keresés…</p>
-            <p v-else class="ap-muted ap-lib-meta">{{ catalogMeta }}</p>
-            <article v-for="track in store.catalog" :key="track.Id" class="ap-lib-row">
-              <div>
-                <strong>{{ track.Title }}</strong>
-                <span class="ap-lib-track-line">
-                  {{ track.Artist }} · {{ track.EraLabelHu }} · {{ track.GenreLabelHu }}
-                  <span v-if="track.PopularityScore != null" class="ap-pill ap-pill--pop">{{ track.PopularityScore }}</span>
-                </span>
-                <span v-if="track.SourceFileName" class="ap-muted ap-lib-source" :title="track.SourceFileName">
-                  {{ catalogSourceHint(track.SourceFileName) }}
-                </span>
-                <span v-if="track.IsHungarian" class="ap-pill">HU</span>
-                <span v-if="track.InEventPool" class="ap-pill is-pool">Poolban</span>
-              </div>
-              <div class="ap-track__actions">
-                <button
-                  type="button"
-                  class="ap-touch"
-                  :disabled="busy || track.InEventPool"
-                  @click="poolCatalog(track.Id)"
-                >
-                  Poolba
-                </button>
-                <button type="button" class="ap-touch ap-play" :disabled="busy" @click="setlistFromCatalog(track.Id)">
-                  Setlistre
-                </button>
-              </div>
-            </article>
-          </div>
-
-          <div v-else-if="libTab === 'pool'" class="ap-lib-pane">
-            <p v-if="store.poolLoading" class="ap-muted">Pool betöltése…</p>
-            <p v-else-if="!poolRows.length" class="ap-muted">Az esemény poolja üres. A könyvtárból vehetsz fel számokat.</p>
-            <article v-for="(item, index) in poolRows" :key="item.PoolId" class="ap-lib-row">
-              <div>
-                <strong>{{ item.Title }}</strong>
-                <span>{{ item.Artist }} · {{ item.EraLabelHu }} · {{ item.GenreLabelHu }}</span>
-                <span v-if="item.InSetlist" class="ap-pill">Setlistben</span>
-              </div>
-              <div class="ap-track__actions">
-                <button type="button" class="ap-touch" :disabled="busy || index === 0" @click="movePool(item, -1)">↑</button>
-                <button
-                  type="button"
-                  class="ap-touch"
-                  :disabled="busy || index >= poolRows.length - 1"
-                  @click="movePool(item, 1)"
-                >
-                  ↓
-                </button>
-                <button type="button" class="ap-touch ap-play" :disabled="busy" @click="setlistFromPool(item.PoolId)">
-                  Setlistre
-                </button>
-                <button type="button" class="ap-touch" :disabled="busy" @click="removePool(item)">Eltávolít</button>
-              </div>
-            </article>
-          </div>
-
-        </section>
-
-        <h3>Új szám</h3>
-        <p class="ap-muted ap-yt-note">Alapértelmezett lejátszás: YouTube (következő szám előtöltéssel).</p>
-        <form class="ap-form" @submit.prevent="createStreamTrack">
-          <input v-model="streamDraft.Title" class="ap-field" required placeholder="Cím" />
-          <input v-model="streamDraft.Artist" class="ap-field" placeholder="Előadó" />
-          <select v-model="streamDraft.SourceType" class="ap-field">
-            <option value="YouTube">YouTube</option>
-            <option value="Spotify">Spotify</option>
-            <option value="Text">Szöveg</option>
-          </select>
-          <input v-model="streamDraft.Url" class="ap-field" placeholder="YouTube vagy Spotify link" />
-          <button type="submit" class="ap-touch" :disabled="busy || !streamDraft.Title.trim()">Hozzáadás a setlisthez</button>
-        </form>
-
-        <q-expansion-item class="ap-upload-exp" dense expand-separator label="Haladó: saját hangfájl (opcionális)">
-          <div class="ap-upload-card" :class="{ 'is-busy': uploadBusy }">
-            <p class="ap-muted ap-upload__lead">
-              MP3 vagy WAV (max. 20&nbsp;MB) — az EventJoy afterparty tárhelyére kerül, ha nincs YouTube találat.
-            </p>
-            <label class="ap-upload__pick ap-touch" :class="{ 'has-file': selectedFile }">
-              <input
-                ref="trackFileInput"
-                type="file"
-                class="ap-sr-only"
-                accept=".mp3,.wav,audio/mpeg,audio/mp3,audio/wav,audio/x-wav"
-                :disabled="busy || uploadBusy"
-                @change="onTrackFile"
-              />
-              <q-icon name="sym_r_audio_file" size="26px" />
-              <span>{{ selectedFile ? selectedFile.name : 'Hangfájl kiválasztása' }}</span>
-            </label>
-            <div
-              v-if="uploadBusy"
-              class="ap-upload__prog"
-              role="progressbar"
-              :aria-valuenow="uploadProgress"
-              aria-valuemin="0"
-              aria-valuemax="100"
-            >
-              <span class="ap-upload__bar" :style="{ width: uploadProgress + '%' }" />
-            </div>
-            <input v-model="draft.Title" class="ap-field" placeholder="Cím (üresen: fájlnévből)" :disabled="uploadBusy" />
-            <input v-model="draft.Artist" class="ap-field" placeholder="Előadó" :disabled="uploadBusy" />
-            <button
-              type="button"
-              class="ap-touch ap-play ap-upload__go"
-              :disabled="busy || uploadBusy || !selectedFile"
-              @click="uploadLocalTrack"
-            >
-              {{ uploadBusy ? 'Feltöltés…' : 'Feltöltés és setlisthez' }}
-            </button>
-          </div>
-        </q-expansion-item>
-
-        <h3>Beállítások</h3>
-        <form v-if="store.session" class="ap-form" @submit.prevent="saveSettings">
-          <label><input v-model="settings.AllowReactions" type="checkbox" /> Reakciók</label>
-          <label><input v-model="settings.AllowWishes" type="checkbox" /> Kívánságok</label>
-          <label><input v-model="settings.AllowWishVotes" type="checkbox" /> Szavazás</label>
-          <label>Keret / fő <input v-model.number="settings.MaxWishesPerUser" class="ap-field" type="number" min="0" /></label>
-          <label>Crossfade (mp) <input v-model.number="settings.CrossfadeSeconds" class="ap-field" type="number" min="0" max="30" /></label>
-          <button type="submit" class="ap-touch" :disabled="busy">Mentés</button>
-        </form>
-      </aside>
+        <div
+          v-else
+          id="ap-panel-wishes"
+          class="ap-desk__panel"
+          role="tabpanel"
+          aria-labelledby="ap-tab-wishes"
+        >
+          <ApWishesPanel
+            :wishes="store.pendingWishes"
+            :availability="wishAvailability"
+            :busy="busy"
+            @reject="rejectWish"
+            @add="addWish"
+          />
+        </div>
+      </section>
     </div>
+
+    <ApAddTrackDialog v-model="addOpen" @catalog-added="warmCatalogPlaybackHintIfNeeded" />
+    <ApDeskSettings v-model="settingsOpen" :value="settings" :busy="busy" @save="saveSettings" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { Notify } from 'quasar';
 import { useRoute, useRouter } from 'vue-router';
-import {
-  fetchApCatalogPlaybackHint,
-  guessApTrackTitleFromFileName,
-  validateApTrackFile,
-} from 'src/modules/afterparty/apApi';
+import { fetchApCatalogPlaybackHint } from 'src/modules/afterparty/apApi';
 import { connectToEventLive } from 'src/services/signalrService';
 import { nullableNumericId } from 'src/utils/apiPayload';
 import { afterpartyFloorPath } from 'src/utils/eventRoleNav';
-import { reorderSkippingLocked, wishLabel } from 'src/modules/afterparty/apState';
 import {
+  neighborMovableId,
+  playableHttpUrl,
+  reorderSkippingLocked,
+} from 'src/modules/afterparty/apState';
+import ApAddTrackDialog from 'src/modules/afterparty/components/ApAddTrackDialog.vue';
+import ApDeskSettings from 'src/modules/afterparty/components/ApDeskSettings.vue';
+import ApMixerConsole from 'src/modules/afterparty/components/ApMixerConsole.vue';
+import ApSetlistPanel from 'src/modules/afterparty/components/ApSetlistPanel.vue';
+import ApWishesPanel from 'src/modules/afterparty/components/ApWishesPanel.vue';
+import {
+  DECK_IDS,
+  deckSlots,
   deckState,
+  getDeckProgress,
+  getDeckVuLevels,
+  mixState,
   mountDeckHost,
   playDeckItem,
   prefetchLocalBlobUrls,
   prefetchSetlistQueue,
   primeDeck,
+  seekDeck,
+  setCrossfader,
+  setDeckCrossfadeSeconds,
+  setDeckNextProvider,
+  setDeckTrim,
   setDeckVolume,
   stopDeck,
   toggleDeckPause,
+  type DeckId,
 } from 'src/modules/afterparty/apDeck';
+import {
+  PREMIUM_NOTE,
+  activateSpotifyElement,
+  loadSpotifyConfig,
+  spotifyState,
+  startSpotifyConnect,
+  syncSpotifyConnection,
+  teardownSpotifyPlayer,
+} from 'src/modules/afterparty/apSpotify';
 import { useApResync } from 'src/modules/afterparty/useApResync';
 import {
-  AP_SOURCE_LABEL,
+  useApWishAvailability,
+  wishArtistTitle,
+  type ApWishAvailability,
+  type ApWishSourceOption,
+} from 'src/modules/afterparty/apWishAvailability';
+import {
   AP_STATUS_LABEL,
-  type ApPoolItem,
+  type ApDeskSettingsValue,
   type ApSessionStatus,
   type ApSetlistItem,
-  type ApSourceType,
   type ApWish,
 } from 'src/modules/afterparty/types';
 import { useAfterpartyStore } from 'src/stores/afterparty';
@@ -338,32 +233,26 @@ const store = useAfterpartyStore();
 const eventId = computed(() => nullableNumericId(route.params.id));
 const busy = ref(false);
 const followDeck = ref(false);
-const dragId = ref<number | null>(null);
-const dragOverId = ref<number | null>(null);
-const catalogQuery = ref('');
-const catalogEra = ref('');
-const catalogGenre = ref('');
-const catalogHungarianOnly = ref(false);
-const catalogSort = ref<'artist' | 'popularity'>('artist');
-const libTab = ref<'catalog' | 'pool'>('catalog');
-let catalogTimer = 0;
-const ytHost = ref<HTMLElement | null>(null);
-const trackFileInput = ref<HTMLInputElement | null>(null);
-const selectedFile = ref<File | null>(null);
-const uploadBusy = ref(false);
-const uploadProgress = ref(0);
+const activeTab = ref<'setlist' | 'wishes'>('setlist');
+const addOpen = ref(false);
+const settingsOpen = ref(false);
+
+/*
+ * Keverőpult állapot: a crossfader / trim / A-B deck állapot az apDeck-ből jön (`mixState`, `deckSlots`),
+ * a lapon csak a képkockánként frissített VU és a deckenkénti haladás él.
+ */
+const vuLevel = reactive({ master: 0, a: 0, b: 0 });
+const vuDeck = computed(() => ({ a: vuLevel.a, b: vuLevel.b }));
+const progress = reactive<Record<DeckId, { positionSec: number; durationSec: number; canSeek: boolean }>>({
+  a: { positionSec: 0, durationSec: 0, canSeek: false },
+  b: { positionSec: 0, durationSec: 0, canSeek: false },
+});
+/** Ha a DJ egy konkrét deck gombját nyomta: a következő indítás erre a deckre megy. */
+let deckOverride: DeckId | null = null;
+let rafId = 0;
+
 const statuses: ApSessionStatus[] = ['Draft', 'Active', 'Paused', 'Ended'];
-const draft = reactive({
-  Title: '',
-  Artist: '',
-});
-const streamDraft = reactive({
-  Title: '',
-  Artist: '',
-  SourceType: 'YouTube' as ApSourceType,
-  Url: '',
-});
-const settings = reactive({
+const settings = reactive<ApDeskSettingsValue>({
   AllowReactions: true,
   AllowWishes: true,
   AllowWishVotes: true,
@@ -372,55 +261,47 @@ const settings = reactive({
 });
 
 const rows = computed(() => store.setlist.slice().sort((a, b) => a.SortOrder - b.SortOrder));
-const poolRows = computed(() => store.poolItems.slice().sort((a, b) => a.SortOrder - b.SortOrder || a.PoolId - b.PoolId));
-const eraOptions = computed(() => store.catalogLookups?.Eras ?? []);
-const genreOptions = computed(() => store.catalogLookups?.Genres ?? []);
-const catalogMeta = computed(() => {
-  const total = store.catalogTotal;
-  const shown = store.catalog.length;
-  if (!shown && !store.catalogLoading) return 'Nincs találat.';
-  if (total > shown) return `${shown} / ${total} találat`;
-  return `${shown} találat`;
+const nextQueued = computed(() => rows.value.find((item) => item.Status === 'Queued') ?? null);
+const spotifyNeeded = computed(() =>
+  rows.value.some(
+    (item) =>
+      (item.Status === 'Queued' || item.Status === 'Playing') &&
+      Boolean(item.SpotifyTrackId) &&
+      !playableHttpUrl(item.LocalFilePath)
+  )
+);
+const spotifyStatusText = computed(() => {
+  if (spotifyState.connecting) return 'Átirányítás a Spotify-hoz…';
+  if (spotifyState.error) return spotifyState.error;
+  if (spotifyState.connected && spotifyState.ready) return spotifyState.status;
+  if (spotifyState.connected) return 'Csatlakoztatva – a lejátszó az első Spotify számnál indul';
+  if (spotifyState.configLoaded && !spotifyState.configured) return 'A Spotify nincs beállítva ennél az eseménynél';
+  return 'Nincs csatlakoztatva – Spotify Premium fiókkal csatlakozz';
 });
 
-function catalogSearchParams() {
-  return {
-    q: catalogQuery.value,
-    era: catalogEra.value || undefined,
-    genre: catalogGenre.value || undefined,
-    hungarian: catalogHungarianOnly.value ? true : undefined,
-    sort: catalogSort.value === 'popularity' ? 'popularity' : undefined,
-  };
-}
+/* Kívánság → elérhető források (Local / Spotify / YT) a TrackId + katalógus alapján. */
+const pendingWishes = computed(() => store.pendingWishes);
+const {
+  availability: wishAvailability,
+  refresh: refreshWishAvailability,
+  dispose: disposeWishAvailability,
+} = useApWishAvailability(pendingWishes, () => ({
+  eventId: eventId.value,
+  setlist: [...(store.nowPlaying ? [store.nowPlaying] : []), ...store.setlist, ...store.recentlyPlayed],
+  catalog: store.catalog,
+  poolItems: store.poolItems,
+}));
 
-function catalogSourceHint(fileName: string, maxLen = 40): string {
-  const text = String(fileName || '').trim();
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, maxLen - 1)}…`;
-}
-
-function runCatalogSearch() {
-  void store.searchCatalog(catalogSearchParams()).catch(() => undefined);
-}
-
-function onCatalogSearch() {
-  window.clearTimeout(catalogTimer);
-  catalogTimer = window.setTimeout(runCatalogSearch, 300);
-}
-
+/** A kívánság-feloldáshoz szükséges katalógus/pool betöltése (a hozzáadó dialógus külön keres). */
 async function loadLibraryBasics() {
   try {
     await store.ensureCatalogLookups();
-    runCatalogSearch();
+    await store.searchCatalog({ q: '' });
     await store.loadPool();
   } catch {
     /* toast az apApi-ból */
   }
-}
-
-function openPoolTab() {
-  libTab.value = 'pool';
-  void store.loadPool().catch(() => undefined);
+  refreshWishAvailability();
 }
 
 watch(
@@ -441,13 +322,15 @@ watch(
   (id, prev) => {
     if (!followDeck.value || id == null || id === prev || !store.nowPlaying) return;
     primeDeck();
-    void playDeckItem(
-      store.enrichSetlistItemForPlay(store.nowPlaying),
-      store.crossfadeSeconds,
-      onTrackEnded
-    );
+    // Másik deck szól → a motor átúsztat (crossfade); egy előzőleg CUE-zott tétel a betöltött decken indul.
+    void playDeckItem(store.enrichSetlistItemForPlay(store.nowPlaying), store.crossfadeSeconds, onTrackEnded, {
+      deck: deckOverride ?? undefined,
+      mode: 'crossfade',
+    });
   }
 );
+
+watch(() => store.crossfadeSeconds, (seconds) => setDeckCrossfadeSeconds(seconds), { immediate: true });
 
 watch(
   () =>
@@ -489,32 +372,8 @@ async function warmCatalogPlaybackHintIfNeeded(catalogTrackId: number) {
   }
 }
 
-function sourceLabel(source: ApSourceType) {
-  return AP_SOURCE_LABEL[source] || source;
-}
-
-function sourceClass(source: ApSourceType) {
-  if (source === 'Spotify') return 'is-spotify';
-  if (source === 'YouTube') return 'is-youtube';
-  if (source === 'Text') return 'is-text';
-  if (source === 'Local') return 'is-local';
-  return '';
-}
-
 function statusLabel(status: ApSessionStatus) {
   return AP_STATUS_LABEL[status];
-}
-
-function wishTitle(wish: ApWish) {
-  return wishLabel(wish);
-}
-
-function canDrag(item: ApSetlistItem) {
-  return !item.Locked && item.Status !== 'Played' && item.Status !== 'Skipped';
-}
-
-function canHold(item: ApSetlistItem) {
-  return item.Status === 'Queued' || item.Status === 'Held';
 }
 
 function goBack() {
@@ -604,7 +463,10 @@ async function playRow(item: ApSetlistItem) {
       await store.change('Ap.SetPlaying', { SetlistItemId: item.Id });
     }
     const live = store.nowPlaying?.Id === item.Id ? store.nowPlaying : item;
-    await playDeckItem(store.enrichSetlistItemForPlay(live), store.crossfadeSeconds, onTrackEnded);
+    await playDeckItem(store.enrichSetlistItemForPlay(live), store.crossfadeSeconds, onTrackEnded, {
+      deck: deckOverride ?? undefined,
+      mode: 'crossfade',
+    });
   });
 }
 
@@ -621,6 +483,146 @@ function onDeckPlay() {
 function onTogglePause() {
   primeDeck();
   toggleDeckPause();
+}
+
+function onMixerPlay() {
+  primeDeck();
+  activateSpotifyElement();
+  const phases = DECK_IDS.map((id) => deckSlots[id].phase);
+  if (phases.includes('paused') && !phases.includes('playing')) {
+    toggleDeckPause();
+    return;
+  }
+  onDeckPlay();
+}
+
+function onSeek(seconds: number, id: DeckId) {
+  if (seekDeck(seconds, id)) progress[id].positionSec = seconds;
+}
+
+function toastNoTrack() {
+  Notify.create({ message: 'Nincs várakozó szám a setlistben.', color: 'dark', textColor: 'amber-4', position: 'top', timeout: 2200 });
+}
+
+/** A decken (betöltés alatt / cue-zva / szól / szünetel) lévő tételek azonosítói. */
+function loadedItemIds(): Set<number> {
+  const ids = new Set<number>();
+  for (const id of DECK_IDS) {
+    const slot = deckSlots[id];
+    if (slot.itemId != null && slot.phase !== 'idle' && slot.phase !== 'blocked' && slot.phase !== 'error') {
+      ids.add(slot.itemId);
+    }
+  }
+  return ids;
+}
+
+/** A következő betölthető tétel: a (még nem betöltött) now-playing, majd a várakozók sorrendben. */
+function nextLoadableItem(): ApSetlistItem | null {
+  const loaded = loadedItemIds();
+  const candidates = [store.nowPlaying, ...rows.value.filter((item) => item.Status === 'Queued')];
+  return candidates.find((item): item is ApSetlistItem => item != null && !loaded.has(item.Id)) ?? null;
+}
+
+/**
+ * CUE: a következő szám betöltése a (szabad) deckre, hang nélkül. A deck PLAY gombja vagy a setlist
+ * lépése (Következő / auto-advance) a betöltött decken, átúszással indítja.
+ */
+async function onCue(id: DeckId) {
+  primeDeck();
+  const phase = deckSlots[id].phase;
+  if (phase === 'playing' || phase === 'paused' || phase === 'loading') {
+    Notify.create({
+      message: `A Deck ${id.toUpperCase()} éppen szól – CUE a szabad decken lehetséges.`,
+      color: 'dark',
+      textColor: 'amber-4',
+      position: 'top',
+      timeout: 2200,
+    });
+    return;
+  }
+  const item = nextLoadableItem();
+  if (!item) {
+    toastNoTrack();
+    return;
+  }
+  await playDeckItem(store.enrichSetlistItemForPlay(item), store.crossfadeSeconds, onTrackEnded, {
+    deck: id,
+    mode: 'cue',
+  });
+}
+
+/**
+ * Deck PLAY gomb. Szóló/szünetelő deck: szünet/folytatás. Cue-zott vagy üres deck: a tétel arra a deckre
+ * indul – ha a másik deck szól, a motor a session crossfade idő alatt átúsztat (a fader nem ugrik).
+ */
+async function onDeckButton(id: DeckId) {
+  primeDeck();
+  activateSpotifyElement();
+  const slot = deckSlots[id];
+  if (slot.phase === 'playing' || slot.phase === 'paused') {
+    toggleDeckPause(id);
+    return;
+  }
+  if (slot.phase === 'loading') return;
+  const cuedId = slot.phase === 'cued' ? slot.itemId : null;
+  const cued =
+    cuedId == null
+      ? null
+      : (rows.value.find((item) => item.Id === cuedId) ??
+        (store.nowPlaying?.Id === cuedId ? store.nowPlaying : null));
+  const item = cued ?? nextLoadableItem();
+  if (!item) {
+    toastNoTrack();
+    return;
+  }
+  deckOverride = id;
+  try {
+    await playRow(item);
+  } finally {
+    deckOverride = null;
+  }
+}
+
+/** Egy képkockánként: VU szintek + deckenkénti lejátszási pozíció az apDeck-ből. */
+function frameTick() {
+  const vu = getDeckVuLevels();
+  vuLevel.master = vu.master;
+  vuLevel.a = vu.a;
+  vuLevel.b = vu.b;
+  for (const id of DECK_IDS) {
+    const p = getDeckProgress(id);
+    const target = progress[id];
+    if (Math.abs(p.positionSec - target.positionSec) >= 0.05) target.positionSec = p.positionSec;
+    if (p.durationSec !== target.durationSec) target.durationSec = p.durationSec;
+    if (p.canSeek !== target.canSeek) target.canSeek = p.canSeek;
+  }
+  rafId = requestAnimationFrame(frameTick);
+}
+
+async function onSpotifyConnect() {
+  primeDeck();
+  const id = eventId.value;
+  if (id == null) return;
+  if (!spotifyState.configLoaded) await loadSpotifyConfig(id);
+  if (!spotifyState.configured) {
+    Notify.create({
+      message: spotifyState.error || 'A Spotify nincs beállítva ennél az eseménynél.',
+      color: 'negative',
+      position: 'top',
+      timeout: 3200,
+    });
+    return;
+  }
+  try {
+    await startSpotifyConnect(id, route.fullPath);
+  } catch (error) {
+    Notify.create({
+      message: error instanceof Error ? error.message : 'A Spotify csatlakozás nem indítható.',
+      color: 'negative',
+      position: 'top',
+      timeout: 3200,
+    });
+  }
 }
 
 async function onNext() {
@@ -649,11 +651,6 @@ async function markCurrentPlayed() {
   });
 }
 
-function onVolume(event: Event) {
-  const value = Number((event.target as HTMLInputElement).value);
-  setDeckVolume(value / 100);
-}
-
 async function setStatus(status: ApSessionStatus) {
   await guard(async () => {
     await store.change('Ap.SetStatus', { Status: status });
@@ -661,26 +658,11 @@ async function setStatus(status: ApSessionStatus) {
   });
 }
 
-function onDragStart(item: ApSetlistItem, event: DragEvent) {
-  if (!canDrag(item)) {
-    event.preventDefault();
-    return;
-  }
-  dragId.value = item.Id;
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
-}
-
-function onDragOver(item: ApSetlistItem) {
-  if (!canDrag(item) || dragId.value == null) return;
-  dragOverId.value = item.Id;
-}
-
-async function onDrop(item: ApSetlistItem) {
-  const from = dragId.value;
-  dragId.value = null;
-  dragOverId.value = null;
-  if (from == null || !canDrag(item)) return;
-  const ordered = reorderSkippingLocked(rows.value, from, item.Id);
+/** Fel/Le gomb: a szomszédos mozgatható sorral cserél (zárolt sorok a helyükön maradnak). */
+async function moveRow(item: ApSetlistItem, direction: -1 | 1) {
+  const neighbor = neighborMovableId(rows.value, item.Id, direction);
+  if (neighbor == null) return;
+  const ordered = reorderSkippingLocked(rows.value, item.Id, neighbor);
   if (!ordered) return;
   await guard(async () => {
     await store.change('Ap.ReorderSetlist', { OrderedItemIds: ordered });
@@ -718,13 +700,24 @@ async function deleteRow(item: ApSetlistItem) {
   });
 }
 
-async function acceptWish(wish: ApWish) {
+/** Egyetlen lépés: elfogadás + setlistre a DJ által választott forrással (nincs külön Accept és Add). */
+async function addWish(wish: ApWish, option: ApWishSourceOption, availability: ApWishAvailability) {
+  const fallback = wishArtistTitle(wish);
+  const title = (availability.title || fallback.title || wish.RawQuery || 'Kívánság').trim();
+  const artist = (availability.artist || fallback.artist).trim();
   await guard(async () => {
-    await store.change('Ap.AcceptWish', {
-      WishId: wish.Id,
-      Title: wish.TrackTitle || undefined,
-      Artist: wish.TrackArtist || undefined,
-    });
+    await store.acceptWishWithSource(
+      wish,
+      {
+        source: option.source,
+        trackId: option.trackId,
+        localFilePath: option.localFilePath,
+        spotifyTrackId: option.spotifyTrackId,
+        youTubeVideoId: option.youTubeVideoId,
+      },
+      { title, artist }
+    );
+    if (option.catalogTrackId != null) await warmCatalogPlaybackHintIfNeeded(option.catalogTrackId);
   });
 }
 
@@ -734,135 +727,47 @@ async function rejectWish(wish: ApWish) {
   });
 }
 
-async function poolCatalog(catalogTrackId: number) {
-  await guard(async () => {
-    await store.addCatalogToPool(catalogTrackId);
+function openSettings() {
+  void nextTick(() => {
+    settingsOpen.value = true;
   });
 }
 
-async function setlistFromCatalog(catalogTrackId: number) {
-  await guard(async () => {
-    await store.addCatalogToSetlist(catalogTrackId);
-    await warmCatalogPlaybackHintIfNeeded(catalogTrackId);
+function openAddDialog() {
+  void nextTick(() => {
+    addOpen.value = true;
   });
 }
 
-async function setlistFromPool(poolItemId: number) {
-  const poolItem = poolRows.value.find((row) => row.PoolId === poolItemId);
-  await guard(async () => {
-    await store.addPoolToSetlist(poolItemId);
-    if (poolItem) await warmCatalogPlaybackHintIfNeeded(poolItem.CatalogTrackId);
-  });
-}
-
-async function removePool(item: ApPoolItem) {
-  await guard(async () => {
-    await store.removeFromPool(item.PoolId, item.CatalogTrackId);
-  });
-}
-
-async function movePool(item: ApPoolItem, delta: number) {
-  const list = poolRows.value;
-  const index = list.findIndex((row) => row.PoolId === item.PoolId);
-  const target = index + delta;
-  if (index < 0 || target < 0 || target >= list.length) return;
-  const ordered = list.slice();
-  const [moved] = ordered.splice(index, 1);
-  if (!moved) return;
-  ordered.splice(target, 0, moved);
-  await guard(async () => {
-    await store.reorderPool(ordered.map((row) => row.PoolId));
-  });
-}
-
-function onTrackFile(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0] || null;
-  selectedFile.value = file;
-  uploadProgress.value = 0;
-  if (!file) return;
-  const invalid = validateApTrackFile(file);
-  if (invalid) {
-    Notify.create({ message: invalid, color: 'negative', position: 'top', timeout: 3200 });
-    selectedFile.value = null;
-    input.value = '';
-    return;
-  }
-  if (!draft.Title.trim()) draft.Title = guessApTrackTitleFromFileName(file.name);
-}
-
-async function uploadLocalTrack() {
-  const file = selectedFile.value;
-  if (!file || uploadBusy.value) return;
-  uploadBusy.value = true;
-  uploadProgress.value = 0;
-  try {
-    await store.uploadLocalTrack(file, {
-      title: draft.Title.trim() || undefined,
-      artist: draft.Artist.trim() || undefined,
-      addToSetlist: true,
-      onProgress: (pct) => {
-        uploadProgress.value = pct;
-      },
-    });
-    Notify.create({
-      message: 'A hangfájl feltöltve és a setlisthez adva.',
-      color: 'positive',
-      position: 'top',
-      timeout: 2800,
-    });
-    draft.Title = '';
-    draft.Artist = '';
-    selectedFile.value = null;
-    if (trackFileInput.value) trackFileInput.value.value = '';
-  } catch {
-    /* hibaüzenet az apApi-ból */
-  } finally {
-    uploadBusy.value = false;
-    uploadProgress.value = 0;
-  }
-}
-
-async function createStreamTrack() {
-  const title = streamDraft.Title.trim();
-  if (!title) return;
-  await guard(async () => {
-    await store.createAndAdd({
-      Title: title,
-      Artist: streamDraft.Artist.trim() || undefined,
-      SourceType: streamDraft.SourceType,
-      Url: streamDraft.Url.trim() || undefined,
-    });
-    streamDraft.Title = '';
-    streamDraft.Artist = '';
-    streamDraft.Url = '';
-  });
-}
-
-async function saveSettings() {
+async function saveSettings(value: ApDeskSettingsValue) {
   await guard(async () => {
     await store.change('Ap.UpdateSettings', {
-      AllowReactions: settings.AllowReactions,
-      AllowWishes: settings.AllowWishes,
-      AllowWishVotes: settings.AllowWishVotes,
-      MaxWishesPerUser: settings.MaxWishesPerUser,
-      CrossfadeSeconds: settings.CrossfadeSeconds,
+      AllowReactions: value.AllowReactions,
+      AllowWishes: value.AllowWishes,
+      AllowWishVotes: value.AllowWishVotes,
+      MaxWishesPerUser: value.MaxWishesPerUser,
+      CrossfadeSeconds: value.CrossfadeSeconds,
     });
+    settingsOpen.value = false;
   });
 }
 
-watch(ytHost, (el) => {
-  mountDeckHost(el);
-});
-
 onMounted(() => {
-  mountDeckHost(ytHost.value);
+  const id = eventId.value;
+  syncSpotifyConnection();
+  if (id != null) void loadSpotifyConfig(id);
+  // Korai auto-crossfade: csak aktív session és van következő várakozó szám esetén indul a vég előtt.
+  setDeckNextProvider(() => store.status === 'Active' && nextQueued.value != null);
+  rafId = requestAnimationFrame(frameTick);
   void boot();
 });
 
 onUnmounted(() => {
-  window.clearTimeout(catalogTimer);
+  cancelAnimationFrame(rafId);
+  disposeWishAvailability();
+  setDeckNextProvider(null);
   stopDeck();
+  teardownSpotifyPlayer();
 });
 </script>
 
@@ -870,206 +775,121 @@ onUnmounted(() => {
 .ap-desk {
   box-sizing: border-box;
   min-height: 100dvh;
-  padding: calc(16px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
+  padding: calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    calc(20px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
 
-.ap-desk__top,
-.ap-desk__status,
-.ap-desk__links,
-.ap-track,
-.ap-wish,
-.ap-deck__controls,
-.ap-track__actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.ap-desk__top {
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.ap-desk h1,
-.ap-deck h2 {
+.ap-desk h1 {
   margin: 0;
+  font-size: 1.6rem;
   letter-spacing: -0.04em;
 }
 
-.ap-desk h1 { font-size: 1.8rem; }
-.ap-deck h2 { font-size: clamp(1.6rem, 3vw, 2.6rem); }
+.ap-desk__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
 
-.ap-desk__status button,
-.ap-link,
-.ap-track__actions button,
-.ap-deck__controls button,
-.ap-form button,
-.ap-catalog {
+.ap-desk__status,
+.ap-desk__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ap-desk__status {
+  padding: 4px;
+  border-radius: 14px;
   border: 1px solid var(--ap-line);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--ap-ink);
-  padding: 0 12px;
+  background: rgba(7, 11, 20, 0.6);
+}
+
+.ap-desk__status button {
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ap-muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .ap-desk__status button.is-on {
   background: linear-gradient(90deg, rgba(14, 165, 233, 0.9), rgba(20, 184, 166, 0.9));
-  border: 0;
   color: white;
-  font-weight: 750;
-}
-
-.ap-play {
-  background: linear-gradient(95deg, var(--ap-gold), #e8a82a 42%, var(--ap-teal));
-  border: 1px solid rgba(255, 247, 106, 0.45);
-  color: #0b1220;
   font-weight: 800;
-  font-size: 0.95rem;
-  min-width: 88px;
-  box-shadow: 0 8px 24px rgba(245, 185, 66, 0.28);
+  box-shadow: 0 4px 16px rgba(14, 165, 233, 0.3);
 }
 
-.ap-desk__grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 0.8fr);
-  gap: 16px;
+.ap-desk__status button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-.ap-panel {
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--ap-line);
-  border-radius: 22px;
-  background: rgba(16, 25, 43, 0.9);
+.ap-desk__note {
+  padding: 24px;
 }
 
-.ap-deck {
-  padding: 18px 18px 16px;
-  border-radius: var(--ap-radius);
-  margin-bottom: 12px;
-}
-
-.ap-deck--glow {
-  border-radius: calc(var(--ap-radius) - 4px);
-}
-
-.ap-yt-note {
-  margin: 4px 0 10px;
-  font-size: 0.82rem;
-  line-height: 1.45;
-}
-
-.ap-upload-exp {
-  margin-top: 12px;
-  border-radius: 14px;
-  border: 1px solid var(--ap-line);
-  background: rgba(7, 11, 20, 0.35);
-  overflow: hidden;
-}
-
-.ap-upload-exp :deep(.q-item) {
+.ap-muted {
   color: var(--ap-muted);
-  font-size: 0.85rem;
-  font-weight: 650;
 }
 
-.ap-upload-card {
-  margin-top: 0;
-  padding: 14px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  border-radius: 16px;
-  border: 1px dashed rgba(255, 247, 106, 0.35);
-  background: linear-gradient(145deg, rgba(255, 247, 106, 0.06), rgba(14, 165, 233, 0.04));
-}
-
-.ap-upload-card.is-busy {
-  opacity: 0.92;
-  pointer-events: none;
-}
-
-.ap-upload__lead {
-  margin: 0 0 10px;
-  font-size: 0.82rem;
-  line-height: 1.45;
-}
-
-.ap-upload__pick {
+/* ---------- elrendezés: mobil álló = keverő felül, tabok alatta ---------- */
+.ap-desk__grid {
   display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ap-desk__mixer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ap-desk__mixer > .ap-deck__msg {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.ap-desk__mixer-extra {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
   gap: 10px;
   width: 100%;
-  box-sizing: border-box;
-  min-height: 52px;
-  margin-bottom: 8px;
-  padding: 10px 14px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 247, 106, 0.28);
-  background: rgba(7, 11, 20, 0.55);
-  color: var(--ap-gold);
-  font-weight: 700;
-  cursor: pointer;
+  max-width: 560px;
+  margin: 0 auto;
 }
 
-.ap-upload__pick.has-file {
-  color: var(--ap-ink);
-  border-color: rgba(14, 165, 233, 0.45);
+.ap-desk__mixer-extra .ap-muted {
+  font-size: 0.78rem;
 }
 
-.ap-upload__prog {
-  height: 6px;
-  margin: 4px 0 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
+.ap-desk__side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 24px;
 }
 
-.ap-upload__bar {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--ap-gold), var(--ap-teal));
-  transition: width 0.15s ease;
-}
-
-.ap-upload__go {
-  width: 100%;
-  margin-top: 4px;
-}
-
-.ap-section-label {
-  margin: 18px 0 0;
-  color: var(--ap-muted);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.ap-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.ap-muted,
-.ap-track span,
-.ap-wish span,
-.ap-catalog span {
-  color: var(--ap-muted);
+.ap-desk__panel {
+  padding: 14px 2px 4px;
 }
 
 .ap-deck__msg {
-  margin: 12px 0 0;
+  margin: 0;
   padding: 10px 14px;
   border-radius: 12px;
   border: 1px solid rgba(245, 185, 66, 0.35);
@@ -1086,227 +906,114 @@ onUnmounted(() => {
   color: #7dd3fc;
 }
 
-.ap-deck__msg.is-error {
-  border-color: rgba(251, 113, 133, 0.45);
-  background: rgba(251, 113, 133, 0.12);
-  color: #fda4af;
-}
-
-.ap-yt {
-  display: none;
-  margin-top: 12px;
-  aspect-ratio: 16 / 9;
-  max-height: 240px;
-  overflow: hidden;
-  border-radius: 16px;
-  background: #000;
-}
-
-.ap-yt.is-on { display: block; }
-.ap-yt__frame { width: 100%; height: 100%; }
-
-.ap-vol {
+/* ---------- tabok ---------- */
+.ap-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ap-muted);
-  font-size: 0.85rem;
-}
-
-.ap-track {
-  width: 100%;
-  justify-content: space-between;
-  margin-top: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--ap-line);
-  border-radius: 16px;
-  background: rgba(7, 11, 20, 0.45);
-  text-align: left;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-}
-
-.ap-wish,
-.ap-catalog {
-  width: 100%;
-  justify-content: space-between;
-  margin-top: 10px;
-  padding: 10px 0;
-  border-top: 1px solid var(--ap-line);
-  text-align: left;
-}
-
-.ap-catalog {
-  border-left: 0;
-  border-right: 0;
-  border-bottom: 0;
-  border-radius: 0;
-  cursor: pointer;
-}
-
-.ap-track div,
-.ap-wish div,
-.ap-catalog {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ap-track.is-playing {
-  border-color: rgba(245, 185, 66, 0.55);
-  background: linear-gradient(135deg, rgba(245, 185, 66, 0.12), rgba(14, 165, 233, 0.08));
-  box-shadow: 0 0 0 1px rgba(255, 247, 106, 0.12);
-}
-.ap-track.is-held { opacity: 0.62; }
-.ap-track.is-over { background: rgba(14, 165, 233, 0.08); }
-.ap-pill {
-  color: var(--ap-gold) !important;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.ap-pill.is-pool {
-  color: var(--ap-teal) !important;
-}
-
-.ap-pill.ap-pill--pop {
-  margin-left: 6px;
-  color: var(--ap-teal) !important;
-  font-variant-numeric: tabular-nums;
-  text-transform: none;
-  letter-spacing: 0;
-}
-
-.ap-lib-track-line {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 4px;
-}
-
-.ap-lib-source {
-  font-size: 0.72rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.ap-library {
-  margin-top: 18px;
-  padding: 14px;
-  border-radius: 18px;
-  border: 1px solid rgba(255, 247, 106, 0.22);
-  background: linear-gradient(160deg, rgba(255, 247, 106, 0.05), rgba(7, 11, 20, 0.55));
-}
-
-.ap-lib-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
-  margin: 10px 0 12px;
   padding: 4px;
-  border-radius: 14px;
+  border-radius: 16px;
   border: 1px solid var(--ap-line);
-  background: rgba(7, 11, 20, 0.65);
+  background: rgba(7, 11, 20, 0.85);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
-.ap-lib-tabs .ap-touch {
-  flex: 1 1 120px;
+.ap-tabs__tab {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
   background: transparent;
   color: var(--ap-muted);
-  font-weight: 650;
+  font-size: 0.9rem;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.ap-lib-tabs .is-on {
-  background: linear-gradient(95deg, rgba(245, 185, 66, 0.22), rgba(14, 165, 233, 0.18));
+.ap-tabs__tab:hover {
+  color: var(--ap-ink);
+}
+
+.ap-tabs__tab:focus-visible {
+  outline: 2px solid var(--ap-gold-soft);
+  outline-offset: 2px;
+}
+
+.ap-tabs__tab.is-on {
+  background: linear-gradient(95deg, rgba(245, 185, 66, 0.24), rgba(14, 165, 233, 0.18));
   color: var(--ap-gold-soft);
   box-shadow: inset 0 0 0 1px rgba(255, 247, 106, 0.25);
 }
 
-.ap-lib-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin-top: 4px;
-}
-
-.ap-lib-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 8px 10px;
+.ap-tabs__count {
+  min-width: 22px;
+  padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid var(--ap-line);
-  color: var(--ap-muted);
-  font-size: 0.82rem;
-  cursor: pointer;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 0.72rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
-.ap-field--inline {
-  flex: 1 1 140px;
-  min-width: 120px;
-  margin-top: 8px;
+.ap-tabs__count.is-alert {
+  background: var(--ap-gold);
+  color: #0b1220;
 }
 
-.ap-lib-meta {
-  margin: 8px 0 0;
-  font-size: 0.78rem;
+/* ---------- >= ~900px (tablet fekvő + asztali): bal >= 50% keverő, jobb tabok ---------- */
+@media (min-width: 900px) {
+  .ap-desk {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ap-desk__grid {
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+    gap: 16px;
+    min-height: 0;
+  }
+
+  .ap-desk__mixer,
+  .ap-desk__side {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(245, 185, 66, 0.35) transparent;
+  }
+
+  .ap-desk__mixer {
+    padding-right: 4px;
+  }
+
+  .ap-desk__mixer > .ap-deck__msg,
+  .ap-desk__mixer-extra {
+    max-width: none;
+  }
 }
 
-.ap-lib-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  margin-top: 10px;
-  padding: 10px 0;
-  border-top: 1px solid var(--ap-line);
-}
-
-.ap-lib-row div:first-child {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.ap-lib-hint {
-  margin: 0 0 10px;
-  font-size: 0.82rem;
-}
-
-.ap-field,
-.ap-form select {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 44px;
-  margin-top: 8px;
-  padding: 0 12px;
-  border: 1px solid var(--ap-line);
-  border-radius: 12px;
-  background: #0b1220;
-  color: var(--ap-ink);
-}
-
-.ap-form label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
-  color: var(--ap-muted);
-  font-size: 0.85rem;
-}
-
-.ap-desk__note { padding: 24px; }
-
-@media (max-width: 980px) {
-  .ap-desk__grid { grid-template-columns: 1fr; }
+@media (max-width: 520px) {
+  .ap-desk {
+    padding-left: calc(10px + env(safe-area-inset-left));
+    padding-right: calc(10px + env(safe-area-inset-right));
+  }
+  .ap-tabs__tab {
+    font-size: 0.82rem;
+    gap: 6px;
+  }
 }
 </style>

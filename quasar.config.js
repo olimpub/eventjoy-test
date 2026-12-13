@@ -31,6 +31,8 @@ module.exports = configure(function (/* ctx */) {
     },
 
     devServer: {
+      // Spotify Redirect URI: http://127.0.0.1:9000/spotify-callback (Dashboardon felvéve; localhost tiltott).
+      host: '127.0.0.1',
       open: true,
       headers: {
         'Cross-Origin-Opener-Policy': 'same-origin-allow-popups'

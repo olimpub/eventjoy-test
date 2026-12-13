@@ -6,6 +6,15 @@ export type ApWishStatus = 'Pending' | 'Accepted' | 'Rejected';
 export type ApCallerRole = 'dj' | 'audience' | 'display';
 export type ApWishChangeType = 'Created' | 'Voted' | 'Accepted' | 'Rejected';
 
+/** DJ pult beállítások (Ap.UpdateSettings) */
+export interface ApDeskSettingsValue {
+  AllowReactions: boolean;
+  AllowWishes: boolean;
+  AllowWishVotes: boolean;
+  MaxWishesPerUser: number;
+  CrossfadeSeconds: number;
+}
+
 export interface ApSession {
   Id: number;
   EventId: number;
@@ -160,6 +169,14 @@ export const AP_SOURCE_LABEL: Record<ApSourceType, string> = {
   Local: 'Helyi',
   Spotify: 'Spotify',
   YouTube: 'YouTube',
+  Text: 'Szöveg',
+};
+
+/** DJ pult forrás badge: Local | YT Music | Spotify */
+export const AP_SOURCE_BADGE: Record<ApSourceType, string> = {
+  Local: 'Local',
+  Spotify: 'Spotify',
+  YouTube: 'YT Music',
   Text: 'Szöveg',
 };
 
