@@ -37,6 +37,13 @@
 
 - https://apptest.eventjoy.hu/admin/data/zenetar — browse/import global catalog (sysadmin JWT).
 
+## E2E checklist (apptest → prod)
+
+1. **DJ blob play:** new pool row → Setlistbe → Play → `catalog/{id}.mp3` on `eventjoyappteststorage`.
+2. **Session Active:** status gombok → közönség floor reakció/kívánság.
+3. **Display:** `/afterparty/display` — címek, nincs hang.
+4. **Prod:** `main` SWA deploy után ugyanaz `app.eventjoy.hu/event/113/…` (pool az éles DB-ben külön; `scripts/seed-event-113-pool.sql` on `eventjoy-test`).
+
 ## Quick checks if playback fails
 
 - Setlist item for DJ role should carry `LocalFilePath` = catalog blob URL (from SignalR `Ap.Setlist` or GET snapshot).
