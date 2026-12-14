@@ -130,7 +130,9 @@
           <ApSetlistPanel
             :rows="rows"
             :busy="busy"
+            :refreshing="reloading"
             @add="openAddDialog"
+            @refresh="manualRefresh"
             @play="playRow"
             @skip="skipRow"
             @hold="holdRow"
@@ -153,6 +155,7 @@
             :busy="busy"
             @reject="rejectWish"
             @add="addWish"
+            @accept="acceptTextWish"
           />
         </div>
       </section>
@@ -170,12 +173,14 @@ import { useRoute, useRouter } from 'vue-router';
 import { fetchApCatalogPlaybackHint } from 'src/modules/afterparty/apApi';
 import { connectToEventLive } from 'src/services/signalrService';
 import { nullableNumericId } from 'src/utils/apiPayload';
-import { afterpartyFloorPath } from 'src/utils/eventRoleNav';
+import { apPhoneAbsoluteUrl } from 'src/modules/afterparty/apGuest';
 import {
+  isAwaitingAudio,
   neighborMovableId,
   playableHttpUrl,
   reorderSkippingLocked,
 } from 'src/modules/afterparty/apState';
+import { decodeDisplayText } from 'src/utils/appVersions';
 import ApAddTrackDialog from 'src/modules/afterparty/components/ApAddTrackDialog.vue';
 import ApDeskSettings from 'src/modules/afterparty/components/ApDeskSettings.vue';
 import ApMixerConsole from 'src/modules/afterparty/components/ApMixerConsole.vue';
@@ -388,7 +393,8 @@ function goBack() {
 function openFloor() {
   const id = eventId.value;
   if (id == null) return;
-  void router.push(afterpartyFloorPath(id));
+  // Nyilvános telefonos oldal új fülön (a DJ pult nyitva marad; a vendég mód külön tokennel fut).
+  window.open(apPhoneAbsoluteUrl(router, id), '_blank', 'noopener');
 }
 
 function openDisplay() {
@@ -446,6 +452,103 @@ const { markFresh } = useApResync(eventId, () => {
   if (id == null) return;
   void store.load(id, { silent: true }).catch(() => undefined);
 });
+
+/*
+ * Csendes háttérfrissítés a letöltésre váró (YouTube) számok miatt.
+ * A lokális audio worker közvetlenül a DB-be írja a LocalFilePath-ot (SourceType -> Local), SignalR és
+ * StateVersion-lépés nélkül – ezt csak újratöltéssel látjuk. A DJ pult nem frissíthet oldalt (onnan szól a zene),
+ * ezért `store.load(..., { silent: true })` fut:
+ *  - a deck-et NEM érinti: a deck csak `playDeckItem`-re (explicit lejátszás / `nowPlaying.Id` váltás) épül újra,
+ *    a csendes betöltés csak a store-t cseréli; az `Id` változatlan, így a watch nem lő;
+ *  - a store elavult (alacsonyabb StateVersion-ű) snapshotot nem ír vissza (`store.load` védelem);
+ *  - a signature-watch csak a prefetchet futtatja (HEAD / YT cue), a deckeket nem.
+ */
+const AWAITING_POLL_MS = 15_000;
+const reloading = ref(false);
+let awaitingTimer: number | undefined;
+
+async function silentReload(options?: { quiet?: boolean }): Promise<boolean> {
+  const id = eventId.value;
+  if (id == null || reloading.value || store.loading) return false;
+  reloading.value = true;
+  markFresh();
+  try {
+    await store.load(id, { silent: true, quiet: options?.quiet });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    reloading.value = false;
+  }
+}
+
+/** Kézi „Frissítés” gomb a setlist fejlécében – soha nem tölti újra az oldalt. */
+async function manualRefresh() {
+  await silentReload();
+}
+
+const awaitingAudioCount = computed(() => rows.value.filter(isAwaitingAudio).length);
+
+function pollAwaiting() {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+  if (busy.value) return;
+  void silentReload({ quiet: true });
+}
+
+function onDeskVisible() {
+  if (document.visibilityState === 'visible' && awaitingTimer != null) pollAwaiting();
+}
+
+// Csak addig fut, amíg van letöltésre váró szám; utána leáll.
+watch(
+  () => awaitingAudioCount.value > 0,
+  (active) => {
+    if (active && awaitingTimer == null) {
+      awaitingTimer = window.setInterval(pollAwaiting, AWAITING_POLL_MS);
+    } else if (!active && awaitingTimer != null) {
+      window.clearInterval(awaitingTimer);
+      awaitingTimer = undefined;
+    }
+  },
+  { immediate: true }
+);
+
+/* Toast, amikor egy letöltésre váró szám lejátszhatóvá válik. */
+const awaitingLabels = new Map<number, string>();
+
+function awaitingLabel(item: ApSetlistItem): string {
+  const artist = decodeDisplayText(item.Artist || '').trim();
+  const title = decodeDisplayText(item.Title || '').trim() || 'Névtelen szám';
+  return artist ? `${artist} – ${title}` : title;
+}
+
+function syncAwaitingToasts() {
+  const items = [...(store.nowPlaying ? [store.nowPlaying] : []), ...store.setlist];
+  const byId = new Map(items.map((item) => [item.Id, item] as const));
+  for (const [id, label] of [...awaitingLabels]) {
+    const item = byId.get(id);
+    if (!item) {
+      awaitingLabels.delete(id);
+    } else if (playableHttpUrl(item.LocalFilePath) && (item.Status === 'Queued' || item.Status === 'Held')) {
+      awaitingLabels.delete(id);
+      Notify.create({
+        message: `${label} hangja elkészült, lejátszható.`,
+        icon: 'sym_r_check_circle',
+        color: 'dark',
+        textColor: 'green-4',
+        position: 'top',
+        timeout: 3600,
+      });
+    } else if (!isAwaitingAudio(item)) {
+      awaitingLabels.delete(id);
+    }
+  }
+  for (const item of items) {
+    if (isAwaitingAudio(item)) awaitingLabels.set(item.Id, awaitingLabel(item));
+  }
+}
+
+watch(() => store.setlist, syncAwaitingToasts, { immediate: true });
 
 async function onTrackEnded() {
   if (store.status !== 'Active' || !store.nowPlaying) return;
@@ -724,6 +827,28 @@ async function addWish(wish: ApWish, option: ApWishSourceOption, availability: A
   });
 }
 
+/**
+ * Szöveges kívánság (Deezer / kézi / katalógus) elfogadása: Ap.AcceptWish { AutoResolve: true }.
+ * A szerver először a katalógusban keres (letöltött hang → Local), különben várakozó számot hoz létre
+ * AudioSearchQuery-vel, amit a helyi audio worker tölt le.
+ */
+async function acceptTextWish(wish: ApWish) {
+  await guard(async () => {
+    const { outcome } = await store.acceptWishAuto(wish);
+    Notify.create({
+      message:
+        outcome === 'catalog'
+          ? 'Katalógusból a setlistre került.'
+          : 'A setlistre került, a hang letöltésre vár (a helyi worker tölti le).',
+      color: 'dark',
+      textColor: 'green-4',
+      position: 'top',
+      timeout: 3600,
+      classes: 'border border-emerald-500/30 rounded-xl q-px-lg q-py-md font-bold text-[13px] mt-4',
+    });
+  });
+}
+
 async function rejectWish(wish: ApWish) {
   await guard(async () => {
     await store.change('Ap.RejectWish', { WishId: wish.Id });
@@ -764,11 +889,17 @@ onMounted(() => {
   // Korai auto-crossfade: csak aktív session és van következő várakozó szám esetén indul a vég előtt.
   setDeckNextProvider(() => store.status === 'Active' && nextQueued.value != null);
   rafId = requestAnimationFrame(frameTick);
+  document.addEventListener('visibilitychange', onDeskVisible);
   void boot();
 });
 
 onUnmounted(() => {
   cancelAnimationFrame(rafId);
+  document.removeEventListener('visibilitychange', onDeskVisible);
+  if (awaitingTimer != null) {
+    window.clearInterval(awaitingTimer);
+    awaitingTimer = undefined;
+  }
   disposeWishAvailability();
   setDeckNextProvider(null);
   stopDeck();

@@ -5,10 +5,22 @@
         <h3>Setlist</h3>
         <p class="sl__sub">{{ queuedCount }} várakozik · a zárolt sor a helyén marad</p>
       </div>
-      <button type="button" class="dk-btn dk-btn--accent" :disabled="busy" @click="emit('add')">
-        <q-icon name="sym_r_add" size="20px" />
-        Hozzáadás
-      </button>
+      <div class="sl__head-actions">
+        <button
+          type="button"
+          class="dk-icon"
+          aria-label="Frissítés"
+          title="Frissítés (a lejátszás nem szakad meg)"
+          :disabled="refreshing"
+          @click="emit('refresh')"
+        >
+          <q-icon name="sym_r_refresh" size="22px" :class="{ 'is-spinning': refreshing }" />
+        </button>
+        <button type="button" class="dk-btn dk-btn--accent" :disabled="busy" @click="emit('add')">
+          <q-icon name="sym_r_add" size="20px" />
+          Hozzáadás
+        </button>
+      </div>
     </header>
 
     <TransitionGroup name="sl-row" tag="div" class="sl__list">
@@ -33,7 +45,7 @@
           <div class="sl-row__meta">
             <span class="ap-source" :class="sourceClass(item.SourceType)">{{ sourceBadge(item.SourceType) }}</span>
             <span
-              v-if="item.SourceType === 'YouTube'"
+              v-if="item.SourceType === 'YouTube' && !playableHttpUrl(item.LocalFilePath)"
               class="ap-pill"
               title="A hangfájl még nincs feltöltve; a lokális audio worker pár percen belül letölti. Addig nem játszható."
             >hang letöltésre vár</span>
@@ -140,17 +152,20 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { decodeDisplayText } from 'src/utils/appVersions';
-import { isMovableRow, neighborMovableId } from 'src/modules/afterparty/apState';
+import { isMovableRow, neighborMovableId, playableHttpUrl } from 'src/modules/afterparty/apState';
 import { AP_SOURCE_BADGE, type ApSetlistItem, type ApSourceType } from 'src/modules/afterparty/types';
 
 const props = defineProps<{
   /** SortOrder szerint rendezett setlist */
   rows: ApSetlistItem[];
   busy?: boolean;
+  /** Csendes újratöltés folyamatban (forgó ikon, tiltott gomb). */
+  refreshing?: boolean;
 }>();
 
 const emit = defineEmits<{
   add: [];
+  refresh: [];
   play: [item: ApSetlistItem];
   skip: [item: ApSetlistItem];
   hold: [item: ApSetlistItem];
@@ -216,6 +231,22 @@ function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.sl__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sl__head .is-spinning {
+  animation: sl-spin 0.8s linear infinite;
+}
+
+@keyframes sl-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .sl__head h3 {
@@ -447,6 +478,7 @@ function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
 
 @media (prefers-reduced-motion: reduce) {
   .sl-eq i { animation: none; transform: scaleY(0.7); }
+  .sl__head .is-spinning { animation: none; }
   .sl-row-move, .sl-row-enter-active, .sl-row-leave-active { transition: none; }
 }
 </style>

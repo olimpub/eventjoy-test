@@ -1,7 +1,7 @@
 import * as signalR from '@microsoft/signalr';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { ref, readonly } from 'vue';
+import { computed, ref, readonly } from 'vue';
 import { api } from 'src/boot/axios';
 import { nullableNumericId } from 'src/utils/apiPayload';
 import { applyLiveChange, SIGNALR_LIVE_ACTIONS, type LiveChangeContext } from 'src/utils/eventChange';
@@ -59,6 +59,8 @@ export interface EventLiveJoin {
   /** Régi hívók mezője. Olimpubon nem ad második csoportot. */
   includeGamemaster?: boolean;
   displayToken?: string | null;
+  /** Afterparty vendég token (apg_...): csak az `event_{id}_participant` csoportra jogosít. */
+  guestToken?: string | null;
   /** Afterparty: egy kapcsolat, egy csoport (gamemaster | participant | display). */
   apChannels?: boolean;
   apRole?: 'dj' | 'audience' | 'display';
@@ -138,13 +140,19 @@ function apiRootUrl(): string {
 }
 
 let displayAccessToken = '';
+let guestAccessToken = '';
 
 export function setSignalRDisplayToken(token: string | null) {
   displayAccessToken = token || '';
 }
 
+/** Afterparty vendég token: ha be van állítva, ez előz meg minden mást (a telefon oldal vendég módban fut). */
+export function setSignalRGuestToken(token: string | null) {
+  guestAccessToken = String(token || '').trim();
+}
+
 function accessToken(): string {
-  return localStorage.getItem('token') || displayAccessToken;
+  return guestAccessToken || localStorage.getItem('token') || displayAccessToken;
 }
 
 const joinedEventIdRef = ref<number | null>(null);
@@ -180,6 +188,28 @@ export const eventLiveConnectionId = readonly(connectionIdRef);
 export const eventLiveJoinedGroups = readonly(joinedGroupsRef);
 /** HubConnection.state — nem ugyanaz, mint „a szerver csoportban tart”. */
 export const eventLiveHubState = readonly(hubStateRef);
+
+export type EventLiveState = 'live' | 'reconnecting' | 'offline';
+
+/**
+ * Felhasználóbarát kapcsolat-állapot (jelzőpont a UI-nak):
+ * `live` = a socket él ÉS a csoport-join megvan; `reconnecting` = épül / újraépül / join folyamatban;
+ * `offline` = nincs kapcsolat, vagy a join-t a szerver elutasította (401/403).
+ */
+export const eventLiveState = computed<EventLiveState>(() => {
+  if (joinDeniedRef.value != null) return 'offline';
+  const state = hubStateRef.value;
+  if (state === signalR.HubConnectionState.Connected) {
+    return joinedEventIdRef.value != null ? 'live' : 'reconnecting';
+  }
+  if (
+    state === signalR.HubConnectionState.Connecting ||
+    state === signalR.HubConnectionState.Reconnecting
+  ) {
+    return 'reconnecting';
+  }
+  return 'offline';
+});
 
 function coalesceHubPayload(action: string, args: unknown[]): unknown {
   if (args.length === 0) return { Action: action };
@@ -548,6 +578,11 @@ class EventLiveService {
       });
     }
 
+    connection.onreconnecting(() => {
+      if (this.connection !== connection) return;
+      // Csak a jelzett állapot frissül (Reconnecting); a join-kezelést az onreconnected / watchdog végzi.
+      this.refreshHubState();
+    });
     connection.onreconnected(() => {
       if (this.connection !== connection) return;
       this.refreshHubState();
@@ -632,9 +667,18 @@ class EventLiveService {
       if (join.displayToken) {
         headers['X-Pta-Display-Token'] = join.displayToken;
       }
+      const guestToken = String(join.guestToken || '').trim();
+      if (guestToken) {
+        headers['X-Ap-Guest-Token'] = guestToken;
+      }
       logSignalR('join POST', { ...body, attempt });
       try {
-        const response = await api.post('/signalr/join', body, { headers });
+        // Vendégnél: a bejelentkezett JWT nem megy vele, és a 401 nem léptet ki senkit (az oldal kezeli).
+        const response = await api.post(
+          '/signalr/join',
+          body,
+          guestToken ? { headers, skipAuth: true, skipErrorNotify: true } : { headers }
+        );
         logSignalR('join response', {
           status: response.status,
           data: response.data ?? null,

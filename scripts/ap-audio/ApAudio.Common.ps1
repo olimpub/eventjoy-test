@@ -212,9 +212,23 @@ function Set-ApFailure($Config, $State, [string]$Key, [string]$Err) {
 
 # ---------------------------------------------------------------- feltoltes
 function Send-ApBlob($Target, [string]$BlobName, [string]$FilePath) {
-  az storage blob upload --connection-string $Target.Conn --container-name ap-media --name $BlobName `
-    --file $FilePath --content-type 'audio/mpeg' --overwrite true -o none 2>$null
-  if ($LASTEXITCODE -ne 0) { throw "Blob feltoltes sikertelen: $($Target.Account)/ap-media/$BlobName" }
+  # PS 5.1: az stderr-re irt WARNING (pl. "Unable to check if your CLI is up-to-date") $ErrorActionPreference='Stop' mellett
+  # NativeCommandError-t dobna (ures uzenettel) -> ideiglenesen Continue + stderr osszefuzes, a kimenetet eldobjuk.
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $env:AZURE_CORE_ONLY_SHOW_ERRORS = 'true'
+  $env:AZURE_CORE_COLLECT_TELEMETRY = 'false'
+  try {
+    $out = & az storage blob upload --connection-string $Target.Conn --container-name ap-media --name $BlobName `
+      --file $FilePath --content-type 'audio/mpeg' --overwrite true --only-show-errors -o none 2>&1
+    $code = $LASTEXITCODE
+  }
+  finally { $ErrorActionPreference = $prevEap }
+  if ($code -ne 0) {
+    $detail = (($out | ForEach-Object { "$_" }) -join ' ').Trim()
+    if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
+    throw "Blob feltoltes sikertelen: $($Target.Account)/ap-media/$BlobName (az kod $code) $detail"
+  }
   "https://$($Target.Account).blob.core.windows.net/ap-media/$BlobName"
 }
 
@@ -224,13 +238,13 @@ function Get-ApPendingEventTracks($Config, $Target, [int]$EventId, [int]$Limit, 
   $c = New-ApSqlConnection $Config $Target.Db
   try {
     $cmd = $c.CreateCommand()
-    $where = "ActiveFlg = 1 AND SourceType = N'YouTube' AND YouTubeVideoId IS NOT NULL AND (LocalFilePath IS NULL OR LocalFilePath = N'') AND EventId IS NOT NULL"
+    $where = "ActiveFlg = 1 AND SourceType = N'YouTube' AND (YouTubeVideoId IS NOT NULL OR AudioSearchQuery IS NOT NULL) AND (LocalFilePath IS NULL OR LocalFilePath = N'') AND EventId IS NOT NULL"
     if ($EventId -gt 0) { $where += ' AND EventId = @e'; $null = $cmd.Parameters.Add('@e', [System.Data.SqlDbType]::BigInt).Value = [int64]$EventId }
     if ($MaxAgeDays -gt 0) { $where += ' AND CreatedAt > DATEADD(day, -@d, SYSDATETIMEOFFSET())'; $null = $cmd.Parameters.Add('@d', [System.Data.SqlDbType]::Int).Value = $MaxAgeDays }
-    $cmd.CommandText = "SELECT TOP ($([int]$Limit)) Id, EventId, Artist, Title, YouTubeVideoId FROM AP.Tracks WHERE $where ORDER BY Id"
+    $cmd.CommandText = "SELECT TOP ($([int]$Limit)) Id, EventId, Artist, Title, YouTubeVideoId, AudioSearchQuery FROM AP.Tracks WHERE $where ORDER BY Id"
     $r = $cmd.ExecuteReader()
     while ($r.Read()) {
-      $rows += [pscustomobject]@{ Id = [int64]$r['Id']; EventId = [int64]$r['EventId']; Artist = $r['Artist'].ToString(); Title = $r['Title'].ToString(); VideoId = $r['YouTubeVideoId'].ToString() }
+      $rows += [pscustomobject]@{ Id = [int64]$r['Id']; EventId = [int64]$r['EventId']; Artist = $r['Artist'].ToString(); Title = $r['Title'].ToString(); VideoId = $r['YouTubeVideoId'].ToString(); SearchQuery = $r['AudioSearchQuery'].ToString() }
     }
     $r.Close()
   }
@@ -287,7 +301,8 @@ function Invoke-ApAudioPass {
       foreach ($t in (Get-ApPendingEventTracks $Config $Target $EventId $Limit $MaxAgeDays)) {
         $jobs += [pscustomobject]@{
           Kind = 'ev'; Key = "$($Target.Name)|ev|$($t.Id)"; Label = "[$($Target.Name)] event $($t.EventId) track #$($t.Id) $($t.Artist) - $($t.Title)"
-          Source = "https://www.youtube.com/watch?v=$($t.VideoId)"; CacheKey = "id:$($t.VideoId)"
+          Source = $(if ($t.VideoId) { "https://www.youtube.com/watch?v=$($t.VideoId)" } else { "ytsearch1:$($t.SearchQuery)" })
+          CacheKey = $(if ($t.VideoId) { "id:$($t.VideoId)" } else { "q:ytsearch1:$($t.SearchQuery)" })
           Blob = "$($t.EventId)/$($t.Id).mp3"; Row = $t
         }
       }
@@ -349,8 +364,10 @@ function Invoke-ApAudioPass {
         $stats.Ok++
       }
       catch {
-        Write-ApLog "$($job.Label) - FELTOLTES/DB HIBA: $($_.Exception.Message)" 'ERROR'
-        Set-ApFailure $Config $state $job.Key $_.Exception.Message; $stats.Failed++
+        $errMsg = $_.Exception.Message
+        if ([string]::IsNullOrWhiteSpace($errMsg)) { $errMsg = ("{0} | {1}" -f $_.Exception.GetType().Name, ($_.InvocationInfo.PositionMessage -replace '\s+', ' ')) }
+        Write-ApLog "$($job.Label) - FELTOLTES/DB HIBA: $errMsg" 'ERROR'
+        Set-ApFailure $Config $state $job.Key $errMsg; $stats.Failed++
       }
       Start-Sleep -Seconds 2
     }

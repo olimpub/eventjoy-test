@@ -8,9 +8,17 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
+    // Nyilvános telefonos oldal: becenévvel, vendég tokennel (nincs bejelentkezés). A QR és a DJ pult gomb ide mutat.
+    path: '/afterparty/phone/:id',
+    name: 'afterparty-phone',
+    component: () => import('src/modules/afterparty/pages/FloorPage.vue'),
+    meta: { public: true },
+  },
+  {
+    // Régi (bejelentkezéses) tánctér útvonal: kompatibilis, átirányít a nyilvános telefonos oldalra.
     path: '/event/:id/afterparty/floor',
     name: 'afterparty-floor',
-    component: () => import('src/modules/afterparty/pages/FloorPage.vue'),
+    redirect: (to) => ({ name: 'afterparty-phone', params: { id: String(to.params.id) } }),
   },
   {
     path: '/event/:id/afterparty',

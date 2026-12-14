@@ -24,6 +24,7 @@
         <div class="ws-row__main">
           <p class="ws-row__title" :title="titleOf(wish)">{{ titleOf(wish) }}</p>
           <div class="ws-row__meta">
+            <span v-if="originLabel(wish)" class="ap-pill">{{ originLabel(wish) }}</span>
             <span class="ws-row__by">{{ wish.RequestedByName || 'Valaki' }}</span>
             <span class="ws-votes" :aria-label="`${wish.VoteCount} szavazat`">
               <q-icon name="sym_r_thumb_up" size="14px" />{{ wish.VoteCount }}
@@ -45,6 +46,9 @@
               </span>
               <span v-if="stateOf(wish).loading" class="ws-avail-note"><q-spinner-dots size="14px" /></span>
             </template>
+            <span v-else-if="isTextWish(wish)" class="ws-avail-note">
+              <q-icon name="sym_r_library_music" size="14px" /> Szöveges kérés – katalógusból vagy letöltéssel kerül a setlistre
+            </span>
             <span v-else class="ws-avail-note is-none">
               <q-icon name="sym_r_music_off" size="14px" /> Nincs lejátszható forrás – használd a YouTube keresést
             </span>
@@ -54,17 +58,29 @@
         <div class="ws-row__actions">
           <button
             type="button"
-            class="dk-icon"
-            aria-label="YouTube keresés"
-            title="YouTube keresés ehhez a kívánsághoz"
+            class="dk-icon ws-row__min"
+            aria-label="Másik forrás választása (YouTube keresés)"
+            title="Másik forrás választása (YouTube keresés – a DJ kvótájára)"
             :disabled="busy || importingId != null"
             @click="openYtSearch(wish)"
           >
             <q-icon name="sym_r_search" size="20px" />
           </button>
           <button
+            v-if="isTextWish(wish)"
             type="button"
-            class="dk-btn dk-btn--accent"
+            class="dk-btn dk-btn--accent ws-row__min"
+            :disabled="busy || importingId != null"
+            title="Elfogadás: először a katalógusban keres, különben a helyi worker tölti le"
+            @click="emit('accept', wish)"
+          >
+            <q-icon name="sym_r_check_circle" size="20px" />
+            Elfogadás
+          </button>
+          <button
+            v-else
+            type="button"
+            class="dk-btn dk-btn--accent ws-row__min"
             :disabled="busy || importingId != null || !optionsOf(wish).length"
             :title="optionsOf(wish).length ? 'Hozzáadás a setlisthez' : 'Nincs elérhető forrás'"
             @click="openPicker(wish)"
@@ -74,7 +90,7 @@
           </button>
           <button
             type="button"
-            class="dk-icon dk-icon--danger"
+            class="dk-icon dk-icon--danger ws-row__min"
             aria-label="Elutasít"
             title="Elutasít"
             :disabled="busy || importingId != null"
@@ -191,7 +207,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { Notify } from 'quasar';
 import { decodeDisplayText } from 'src/utils/appVersions';
-import { wishLabel } from 'src/modules/afterparty/apState';
+import { isTextWish, wishLabel } from 'src/modules/afterparty/apState';
 import { AP_HIDE_SPOTIFY_UI, AP_HIDE_YT_UI, AP_YT_IMPORT_VIA_SERVER } from 'src/modules/afterparty/apFlags';
 import { searchApYouTube, type ApYouTubeSearchItem } from 'src/modules/afterparty/apApi';
 import { wishArtistTitle } from 'src/modules/afterparty/apWishAvailability';
@@ -207,6 +223,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   reject: [wish: ApWish];
+  /** Szöveges kívánság elfogadása (Ap.AcceptWish AutoResolve): katalógus, különben worker letöltés. */
+  accept: [wish: ApWish];
   /** Elfogadás + setlistre a választott forrással. */
   add: [wish: ApWish, option: ApWishSourceOption, availability: ApWishAvailability];
 }>();
@@ -343,6 +361,13 @@ function titleOf(wish: ApWish): string {
   const base = decodeDisplayText(wishLabel(wish));
   const artist = wish.TrackTitle && wish.TrackArtist ? decodeDisplayText(wish.TrackArtist) : '';
   return artist ? `${artist}: ${base}` : base;
+}
+
+function originLabel(wish: ApWish): string {
+  if (wish.Source === 'Deezer') return 'Deezer';
+  if (wish.Source === 'Manual') return 'Kézi';
+  if (wish.Source === 'Catalog') return 'Katalógus';
+  return '';
 }
 
 function badge(source: ApSourceType): string {
@@ -495,6 +520,14 @@ function choose(option: ApWishSourceOption) {
   flex: none;
   align-items: center;
   gap: 6px;
+}
+
+.ws-row__min {
+  min-height: 48px;
+}
+
+.ws-row__actions .dk-icon.ws-row__min {
+  min-width: 48px;
 }
 
 .ws__empty {

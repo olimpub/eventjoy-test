@@ -11,6 +11,8 @@ import {
   fetchApPool,
   importApCatalog,
   importApYouTubeToSetlist,
+  setApGuestToken,
+  submitApWish,
   uploadApTrackFile,
   type ApCatalogImportRow,
   type ApYouTubeImportParams,
@@ -28,6 +30,7 @@ import {
   readSetlistItem,
   readSetlistPlaybackPatch,
   readWish,
+  readWishVote,
   sortWishes,
   upsertWish,
   versionJump,
@@ -42,7 +45,9 @@ import type {
   ApReactionValue,
   ApSession,
   ApSetlistItem,
+  ApSubmitWishPayload,
   ApWish,
+  ApWishVoteValue,
 } from 'src/modules/afterparty/types';
 
 function myUserId(): number | null {
@@ -73,7 +78,10 @@ export const useAfterpartyStore = defineStore('afterparty', {
     reactionByItem: {} as Record<number, ApReactionValue | null>,
     pathByItem: {} as Record<number, string>,
     wishVoteByItem: {} as Record<number, boolean>,
-    voteByWish: {} as Record<number, boolean>,
+    voteByWish: {} as Record<number, ApWishVoteValue | null>,
+    /** Vendég mód (X-Ap-Guest-Token). DJ / kivetítő betöltésnél null. */
+    guestToken: null as string | null,
+    guestNickname: '',
     resyncNonce: 0,
     highlightWishId: null as number | null,
     catalog: [] as ApCatalogTrack[],
@@ -87,6 +95,21 @@ export const useAfterpartyStore = defineStore('afterparty', {
   getters: {
     status: (state) => state.session?.Status ?? null,
     crossfadeSeconds: (state) => state.session?.CrossfadeSeconds ?? 6,
+    /** Szavazható (nyitott) kívánságok: CSAK a `Pending` státuszúak. Az elfogadottak nem szavazhatók. */
+    openWishes: (state): ApWish[] => state.wishes.filter((wish) => wish.Status === 'Pending'),
+    /**
+     * „Felkerült a listára”: elfogadott kérések, amelyek setlist-eleme még nem szólt le / nincs átugorva.
+     * A setlist elem státusza az irányadó (AcceptedFromWishId), ennek hiányában a kérés ResolvedSetlistStatus-a.
+     */
+    listedWishes(state): ApWish[] {
+      const items = [state.nowPlaying, ...state.setlist].filter((item): item is ApSetlistItem => item != null);
+      return state.wishes.filter((wish) => {
+        if (wish.Status !== 'Accepted') return false;
+        const item = items.find((row) => row.AcceptedFromWishId === wish.Id);
+        const status = item?.Status ?? wish.ResolvedSetlistStatus;
+        return status !== 'Played' && status !== 'Skipped';
+      });
+    },
     maps(state): ReactionMaps {
       const pathByItem: Record<number, string> = { ...state.pathByItem };
       const rows = [state.nowPlaying, ...state.setlist, ...state.recentlyPlayed];
@@ -123,6 +146,7 @@ export const useAfterpartyStore = defineStore('afterparty', {
       this.pathByItem = {};
       this.wishVoteByItem = {};
       this.voteByWish = {};
+      this.guestNickname = '';
       this.highlightWishId = null;
       this.catalog = [];
       this.catalogTotal = 0;
@@ -174,6 +198,7 @@ export const useAfterpartyStore = defineStore('afterparty', {
       this.pendingWishes = sortWishes(snapshot.PendingWishes);
       this.wishes = sortWishes(snapshot.Wishes);
       this.myWishCount = snapshot.MyWishCount;
+      if (snapshot.GuestNickname) this.guestNickname = snapshot.GuestNickname;
       this.serverUtcNow = snapshot.ServerUtcNow;
       this.reactionByItem = {};
       this.pathByItem = {};
@@ -188,18 +213,54 @@ export const useAfterpartyStore = defineStore('afterparty', {
       this.error = '';
     },
 
-    async load(eventId: number, options?: { displayToken?: string | null; silent?: boolean }) {
+    /** Vendég mód be/ki: a vendég token a store minden AP hívására (GET / change / keresés) ráíródik. */
+    useGuest(token: string | null, nickname = '') {
+      const next = String(token || '').trim() || null;
+      this.guestToken = next;
+      this.guestNickname = next ? nickname.trim() || this.guestNickname : '';
+      setApGuestToken(next);
+    },
+
+    /**
+     * Teljes snapshot betöltés. `silent`: nincs loading állapot, és sikertelen betöltés nem írja felül
+     * a már betöltött nézetet (nincs `error`). Csendes betöltésnél a lejátszási állapot védett:
+     * elavult (alacsonyabb StateVersion-ű) snapshot nem íródik vissza, így egy késve érkező GET
+     * nem léptetheti vissza a now-playing sort (és vele a DJ deck-et).
+     * `quiet`: a hálózati / szerver hiba nem toastol (háttér-polling).
+     */
+    async load(
+      eventId: number,
+      options?: {
+        displayToken?: string | null;
+        silent?: boolean;
+        quiet?: boolean;
+        guestToken?: string | null;
+        guestNickname?: string;
+      }
+    ) {
       if (this.eventId !== eventId) this.reset(eventId);
-      if (!options?.silent) this.loading = true;
+      // Minden betöltés explicit módot állít be: DJ / kivetítő hívás kiveszi az esetleges vendég tokent.
+      this.useGuest(options?.guestToken ?? null, options?.guestNickname ?? '');
+      const silent = options?.silent === true;
+      if (!silent) this.loading = true;
       try {
-        const snapshot = await fetchApEvent(eventId, { displayToken: options?.displayToken });
+        const snapshot = await fetchApEvent(eventId, {
+          displayToken: options?.displayToken,
+          quiet: options?.quiet,
+        });
+        if (silent && this.loaded && this.versionReady && this.eventId === eventId) {
+          const version = snapshot.StateVersion || snapshot.Session?.StateVersion || 0;
+          if (version && version < this.stateVersion) return;
+        }
         this.adoptSnapshot(snapshot);
       } catch (error) {
-        this.error = error instanceof Error ? error.message : 'Az afterparty nem tölthető be.';
-        this.loaded = true;
+        if (!silent || !this.loaded) {
+          this.error = error instanceof Error ? error.message : 'Az afterparty nem tölthető be.';
+          this.loaded = true;
+        }
         throw error;
       } finally {
-        this.loading = false;
+        if (!silent) this.loading = false;
       }
     },
 
@@ -246,22 +307,29 @@ export const useAfterpartyStore = defineStore('afterparty', {
           this.pendingWishes.find((row) => row.Id === wish.Id) || this.wishes.find((row) => row.Id === wish.Id);
         this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
         this.wishes = this.wishes.filter((row) => row.Id !== wish.Id);
-        if (existing && mine != null && existing.RequestedByUserId === mine) {
+        const mineByUser = existing != null && mine != null && existing.RequestedByUserId === mine;
+        const mineAsGuest =
+          existing != null &&
+          this.guestToken != null &&
+          this.guestNickname !== '' &&
+          existing.RequestedByName.trim().toLowerCase() === this.guestNickname.trim().toLowerCase();
+        if (mineByUser || mineAsGuest) {
           this.myWishCount = Math.max(0, this.myWishCount - 1);
         }
         return;
       }
       if (change === 'Accepted') {
+        // Az elfogadott kérés kikerül a nyitott (szavazható) listából; a `wishes`-ben marad, hogy a
+        // telefonon a „Felkerült a listára” sáv mutathassa (`listedWishes`). Nem szavazható.
         this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
-        if (wish.CanVote) this.wishes = upsertWish(this.wishes, wish);
-        else this.wishes = this.wishes.filter((row) => row.Id !== wish.Id);
+        this.wishes = upsertWish(this.wishes, { ...wish, Status: 'Accepted', CanVote: false });
         this.voteByWish[wish.Id] = wish.MyVote;
         return;
       }
       if (wish.Status === 'Pending') {
         this.pendingWishes = upsertWish(this.pendingWishes, wish);
         this.wishes = upsertWish(this.wishes, wish);
-      } else if (wish.CanVote) {
+      } else if (wish.Status === 'Accepted' || wish.CanVote) {
         this.pendingWishes = this.pendingWishes.filter((row) => row.Id !== wish.Id);
         this.wishes = upsertWish(this.wishes, wish);
       } else {
@@ -353,12 +421,23 @@ export const useAfterpartyStore = defineStore('afterparty', {
         }
       }
       const wishId = nullableNumericId(payload.WishId);
-      if (wishId != null && payload.MyVote !== undefined && payload.VoteCount != null) {
-        const myVote = Boolean(payload.MyVote);
-        const votes = Number(payload.VoteCount) || 0;
+      if (wishId != null && payload.MyVote !== undefined && (payload.Score != null || payload.VoteCount != null)) {
+        const myVote = readWishVote(payload.MyVote);
+        const votes = Number(payload.Score ?? payload.VoteCount) || 0;
+        const likes = Number(payload.LikeCount);
+        const dislikes = Number(payload.DislikeCount);
         this.voteByWish[wishId] = myVote;
         const paint = (row: ApWish) =>
-          row.Id === wishId ? { ...row, MyVote: myVote, VoteCount: votes } : row;
+          row.Id === wishId
+            ? {
+                ...row,
+                MyVote: myVote,
+                Score: votes,
+                VoteCount: votes,
+                LikeCount: Number.isFinite(likes) ? likes : row.LikeCount,
+                DislikeCount: Number.isFinite(dislikes) ? dislikes : row.DislikeCount,
+              }
+            : row;
         this.pendingWishes = sortWishes(this.pendingWishes.map(paint));
         this.wishes = sortWishes(this.wishes.map(paint));
         this.patchWishVoteOnSetlist(wishId, votes);
@@ -367,11 +446,8 @@ export const useAfterpartyStore = defineStore('afterparty', {
       if (playback) this.patchSetlistPlayback(playback);
       const created = readWish(payload.Wish, this.voteByWish, this.callerRole);
       if (created) {
-        const before = this.wishes.some((row) => row.Id === created.Id);
+        // A saját kérés számlálóját a `change('Ap.SubmitWish')` növeli (SignalR sorrendtől függetlenül).
         this.applyWishRow('Created', created);
-        if (!before && myUserId() != null && created.RequestedByUserId === myUserId()) {
-          this.myWishCount += 1;
-        }
       }
       if (payload.Session) {
         const session = readSession(payload.Session);
@@ -384,12 +460,41 @@ export const useAfterpartyStore = defineStore('afterparty', {
       }
     },
 
-    async change(action: string, payload: Record<string, unknown>) {
+    async change(action: string, payload: Record<string, unknown>, options?: { quiet?: boolean }) {
       const id = this.eventId;
       if (id == null) throw new Error('Hiányzó esemény.');
-      const result = await apChange(id, action, payload);
+      const result = await apChange(id, action, payload, options);
       this.applyMutation(result);
+      if (action === 'Ap.SubmitWish' && result.Wish) this.myWishCount += 1;
       return result;
+    },
+
+    /** Közönség: Ap.SubmitWish (katalógus / Deezer / kézi). A saját kérés számlálója és a lista azonnal frissül. */
+    async submitWish(payload: ApSubmitWishPayload) {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const result = await submitApWish(id, payload);
+      this.applyMutation(result);
+      if (result.Wish) this.myWishCount += 1;
+      return result;
+    },
+
+    /**
+     * DJ: szöveges kívánság elfogadása `AutoResolve`-val. A szerver előbb a katalógusban keres (letöltött hang → Local),
+     * különben várakozó számot hoz létre AudioSearchQuery-vel, amit a helyi audio worker tölt le.
+     */
+    async acceptWishAuto(wish: ApWish): Promise<{ outcome: 'catalog' | 'queued'; result: Record<string, unknown> }> {
+      const result = await this.change('Ap.AcceptWish', { WishId: wish.Id, AutoResolve: true });
+      const itemId = nullableNumericId(result.SetlistItemId);
+      const known =
+        itemId != null &&
+        (this.nowPlaying?.Id === itemId || this.setlist.some((row) => row.Id === itemId));
+      if (itemId != null && !known && this.eventId != null) {
+        await this.load(this.eventId, { silent: true });
+      }
+      const local = playableHttpUrl(String(result.LocalFilePath ?? '')) != null;
+      const outcome = local || String(result.SourceType ?? '') === 'Local' ? 'catalog' : 'queued';
+      return { outcome, result };
     },
 
     async ensureCatalogLookups() {

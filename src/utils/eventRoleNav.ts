@@ -100,8 +100,14 @@ export function afterpartyDeskPath(eventId: string | number): string {
   return `/event/${eventId}/afterparty`;
 }
 
+/** Nyilvános telefonos (közönség) oldal – bejelentkezés nélkül, becenévvel. */
+export function afterpartyPhonePath(eventId: string | number): string {
+  return `/afterparty/phone/${eventId}`;
+}
+
+/** Régi név: a /event/:id/afterparty/floor útvonal már a nyilvános telefonos oldalra mutat. */
 export function afterpartyFloorPath(eventId: string | number): string {
-  return `/event/${eventId}/afterparty/floor`;
+  return afterpartyPhonePath(eventId);
 }
 
 export function eventOrganizerManagePath(
