@@ -58,12 +58,26 @@
           <h1 class="manage-panel__title">{{ eventName }}</h1>
         </section>
 
-        <section v-if="mascotLoadActive" class="op-mascot-load" role="status" aria-live="polite">
+        <section
+          v-if="mascotLoadVisible"
+          class="op-mascot-load"
+          :class="{ 'is-error': mascotLoadFailed }"
+          role="status"
+          aria-live="polite"
+        >
           <p class="op-mascot-load__label">
-            Plüss animációk letöltése…
-            <strong>{{ mascotLoadDone }}</strong> / {{ mascotLoadTotal }}
+            <template v-if="mascotLoadFailed">
+              Plüss animációk nem tölthetők. A szerver vagy a CDN még nincs beállítva.
+            </template>
+            <template v-else-if="mascotLoadTotal > 0">
+              Plüss animációk letöltése…
+              <strong>{{ mascotLoadDone }}</strong> / {{ mascotLoadTotal }}
+            </template>
+            <template v-else>Plüss animációk előkészítése…</template>
           </p>
           <q-linear-progress
+            v-if="!mascotLoadFailed"
+            :indeterminate="mascotLoadTotal < 1"
             :value="mascotLoadRatio"
             color="amber-5"
             track-color="grey-9"
@@ -112,7 +126,7 @@
           :max-team-size="maxTeamSize"
           :my-team-id="myTeamId"
           :joining="joining"
-          :mascot-loading="mascotLoadActive"
+          :mascot-loading="mascotLoadVisible"
           :error="joinError"
           @join="onJoinTeam"
         />
@@ -126,7 +140,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { OLIMPUB_BRAND } from 'src/assets/brand/olimpub';
 import RoleSwitchChip from 'src/components/event/RoleSwitchChip.vue';
-import { joinOpTeam, leaveOpTeam, mosaicBuzzOp, reactOp, submitOpAnswer } from '../opApi';
+import {
+  joinOpTeam,
+  resolveOpMascotsConfig,
+  leaveOpTeam,
+  mosaicBuzzOp,
+  reactOp,
+  submitOpAnswer,
+} from '../opApi';
 import { applyFetchedOpCurrent, fetchOpCurrent, readOpDeviceSession } from '../opDevice';
 import {
   kabalaImageOf,
@@ -482,24 +503,41 @@ const breakMascotVideoEnabled = computed(
   () => mascotPack.status.value === 'ready' && Boolean(breakMascotVideo.value)
 );
 
-const mascotLoadActive = computed(
-  () => mascotPack.status.value === 'loading' && mascotPack.loadTotal.value > 0
+const mascotLoadActive = computed(() => mascotPack.status.value === 'loading');
+const mascotLoadFailed = computed(() => mascotPack.status.value === 'error');
+const mascotLoadVisible = computed(
+  () => mascotPack.status.value === 'loading' || mascotPack.status.value === 'error'
 );
 const mascotLoadDone = computed(() => mascotPack.loadDone.value);
 const mascotLoadTotal = computed(() => mascotPack.loadTotal.value);
 const mascotLoadRatio = computed(() => mascotPack.loadRatio.value);
 
+async function resolveManifestKeyForTeam(
+  team: { KabalaID: number | null } | null
+): Promise<string | null> {
+  const fromKabala = manifestKeyForTeam(team);
+  if (fromKabala) return fromKabala;
+  const cfg = await resolveOpMascotsConfig();
+  const fallback = cfg?.defaultManifestKey?.trim();
+  return fallback || null;
+}
+
 async function syncMascotPackForTeam(team: { KabalaID: number | null; Name: string } | null) {
-  const packKey = team ? `${team.KabalaID ?? 'x'}:${manifestKeyForTeam(team) ?? ''}` : '';
   if (!team) {
     mascotPackTeamKey.value = '';
     mascotPack.resetPack();
     return;
   }
-  if (packKey === mascotPackTeamKey.value && mascotPack.status.value !== 'idle') return;
-  mascotPackTeamKey.value = packKey;
+  const quickManifest = manifestKeyForTeam(team);
+  const quickPackKey = `${team.KabalaID ?? 'x'}:${quickManifest ?? ''}`;
+  if (quickPackKey === mascotPackTeamKey.value && mascotPack.status.value === 'ready') return;
+
+  mascotPack.markLoading();
   mascotPack.setPosterFallback(kabalaImageOf(team, store.kabalas, 'full'));
-  await mascotPack.prefetchAllClips(manifestKeyForTeam(team));
+  const manifestKey = await resolveManifestKeyForTeam(team);
+  const packKey = `${team.KabalaID ?? 'x'}:${manifestKey ?? ''}`;
+  mascotPackTeamKey.value = packKey;
+  await mascotPack.prefetchAllClips(manifestKey);
 }
 
 const teammates = computed(() => {
@@ -1219,18 +1257,20 @@ async function onJoinTeam(teamId: number) {
   if (myTeamId.value === teamId) return;
   joining.value = true;
   joinError.value = '';
+  const team = lobbyTeams.value.find((row) => row.id === teamId);
+  const packTask = team
+    ? syncMascotPackForTeam(team)
+    : Promise.resolve();
   try {
-    const team = lobbyTeams.value.find((row) => row.id === teamId);
     await joinOpTeam(numericEventId.value, teamId, team?.KabalaID);
     localTeamId.value = teamId;
     if (teamKey.value) localStorage.setItem(teamKey.value, String(teamId));
     await store.loadGame(eventId.value);
-    const joined =
-      lobbyTeams.value.find((row) => row.id === teamId) ||
-      (team ? { ...team, id: teamId } : null);
-    await syncMascotPackForTeam(joined);
+    await packTask;
   } catch (error) {
     joinError.value = readAxiosErrorMessage(error, 'A csapathoz csatlakozás nem sikerült.');
+    mascotPackTeamKey.value = '';
+    mascotPack.resetPack();
   } finally {
     joining.value = false;
   }
@@ -1351,6 +1391,11 @@ onUnmounted(() => {
   border-radius: 14px;
   background: rgba(0, 0, 0, 0.28);
   border: 1px solid rgba(245, 185, 66, 0.35);
+}
+
+.op-mascot-load.is-error {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.12);
 }
 
 .op-mascot-load__label {

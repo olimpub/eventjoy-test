@@ -7,7 +7,8 @@
     </header>
 
     <p v-if="error" class="op-gamer-lobby__error">{{ error }}</p>
-    <p v-if="joining && !mascotLoading" class="op-gamer-lobby__wait">Csapathoz csatlakozás…</p>
+    <p v-if="mascotLoading" class="op-gamer-lobby__wait">Plüss animációk betöltése…</p>
+    <p v-else-if="joining" class="op-gamer-lobby__wait">Csapathoz csatlakozás…</p>
 
     <div v-if="canPickTeam" class="op-gamer-lobby__teams">
       <p v-if="!teams.length" class="op-gamer-lobby__empty">Nincs választható csapat.</p>

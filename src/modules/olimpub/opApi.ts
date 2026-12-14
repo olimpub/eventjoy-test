@@ -824,14 +824,14 @@ function readMascotConfigField(row: Record<string, unknown>, ...keys: string[]):
   return '';
 }
 
-/** GET /op/mascots/config — 503 / hálózati hiba esetén `null` (statikus OP kép fallback). */
+/** GET /op/mascots/config — 404/503 / hálózati hiba esetén `null` (statikus OP kép fallback). */
 export async function fetchOpMascotsConfig(): Promise<OpMascotsConfig | null> {
   try {
     const response = await api.get('/op/mascots/config', {
       skipErrorNotify: true,
-      validateStatus: (code) => code === 200 || code === 503,
+      validateStatus: (code) => code === 200 || code === 503 || code === 404,
     });
-    if (response.status === 503) return null;
+    if (response.status === 503 || response.status === 404) return null;
     const data = asRow(unwrapApiPayload(response.data));
     if (!data) return null;
     const baseUrl = readMascotConfigField(data, 'baseUrl', 'BaseUrl');
@@ -852,4 +852,32 @@ export async function fetchOpMascotsConfig(): Promise<OpMascotsConfig | null> {
   } catch {
     return null;
   }
+}
+
+/** Ha a `/op/mascots/config` még nincs deployolva, a blob accountot az API host alapján vesszük. */
+export function guessMascotCdnBaseUrl(): string | null {
+  const fromEnv = String(import.meta.env.VITE_OP_MASCOT_CDN_BASE || '')
+    .trim()
+    .replace(/\/$/, '');
+  if (fromEnv) return fromEnv;
+  const base = String(api.defaults.baseURL || '');
+  if (base.includes('apitest.')) {
+    return 'https://eventjoyappteststorage.blob.core.windows.net/kabalak';
+  }
+  if (base.includes('api.eventjoy.hu')) {
+    return 'https://eventjoyteststorage.blob.core.windows.net/kabalak';
+  }
+  return null;
+}
+
+export async function resolveOpMascotsConfig(): Promise<OpMascotsConfig | null> {
+  const remote = await fetchOpMascotsConfig();
+  if (remote) return remote;
+  const baseUrl = guessMascotCdnBaseUrl();
+  if (!baseUrl) return null;
+  return {
+    baseUrl,
+    manifestUrl: `${baseUrl}/manifest.json`,
+    defaultManifestKey: '01_Zodrobi',
+  };
 }
