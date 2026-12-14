@@ -661,6 +661,22 @@ export interface OpLiveState {
   NextQuestionNo?: number | null;
   /** A következő (pending) kérdés típuskódja; a szövege nem kerül ide. */
   NextTypeCode?: string;
+  /** `Screen === 'interlude'`: a lezárt kérdés azonosítója (a szerver `ScreenJson`-jából). */
+  InterludeEventQuestionID?: number | null;
+  /** Interlude képernyőn: a bejelentkezett játékos beküldött-e választ erre a kérdésre. */
+  MyAnswerSubmitted?: boolean;
+  /** Interlude képernyőn: a szerver ítélete a játékos válaszáról (`null` = nem válaszolt / nem interlude). */
+  MyAnswerCorrect?: boolean | null;
+  /** Interlude képernyőn: a `ScreenPayload` játékosnak szóló része (megoldás szövege, következő típus, sorszám). */
+  Interlude?: OpLiveInterlude | null;
+}
+
+export interface OpLiveInterlude {
+  correctText: string;
+  nextTypeLabel: string;
+  questionNo: number;
+  roundQuestionCount: number;
+  topic: string;
 }
 
 export function parseOpUtcMs(value: string | null | undefined): number | null {
@@ -1569,6 +1585,60 @@ export function normalizeOpLive(rows: unknown[], displayCast?: unknown[]): OpLiv
     RoundQuestionCount: nullableNumericId(base.RoundQuestionCount ?? base.roundQuestionCount),
     NextQuestionNo: nullableNumericId(base.NextQuestionNo ?? base.nextQuestionNo),
     NextTypeCode: String(base.NextTypeCode ?? base.nextTypeCode ?? '').trim(),
+    ...readOpLiveInterlude(base),
+  };
+}
+
+function boolOrNull(value: unknown): boolean | null {
+  if (value == null || value === '') return null;
+  if (value === true || value === 1 || value === '1') return true;
+  if (value === false || value === 0 || value === '0') return false;
+  const text = String(value).trim().toLowerCase();
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  return null;
+}
+
+/** `OpLive` interlude mezői (docs/api-contracts.md): csak `Screen === 'interlude'` mellett van értékük. */
+function readOpLiveInterlude(base: Record<string, unknown>): Partial<OpLiveState> {
+  const screen = String(base.Screen ?? base.screen ?? '').trim().toLowerCase();
+  if (screen !== 'interlude') {
+    return { InterludeEventQuestionID: null, MyAnswerSubmitted: false, MyAnswerCorrect: null, Interlude: null };
+  }
+  let payload = base.ScreenPayload ?? base.screenPayload;
+  if (typeof payload === 'string') {
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      payload = null;
+    }
+  }
+  const pay = asRecord(payload) || {};
+  const inner = asRecord(pay.Payload) || {};
+  const pick = (...keys: string[]) => {
+    for (const key of keys) {
+      const value = pay[key] ?? inner[key];
+      if (value != null && value !== '') return value;
+    }
+    return undefined;
+  };
+  const submitted = boolOrNull(base.MyAnswerSubmitted ?? base.myAnswerSubmitted) === true;
+  return {
+    InterludeEventQuestionID: nullableNumericId(
+      base.InterludeEventQuestionID ?? base.interludeEventQuestionID ?? pick('EventQuestionID', 'EventQuestionId')
+    ),
+    MyAnswerSubmitted: submitted,
+    MyAnswerCorrect: submitted ? boolOrNull(base.MyAnswerCorrect ?? base.myAnswerCorrect) : null,
+    Interlude: {
+      correctText:
+        boolOrNull(pick('ShowCorrect', 'showCorrect')) === false
+          ? ''
+          : String(pick('CorrectAnswerText', 'correctAnswerText') ?? '').trim(),
+      nextTypeLabel: String(pick('NextTypeLabel', 'nextTypeLabel') ?? '').trim(),
+      questionNo: nullableNumericId(pick('QuestionNo', 'questionNo')) ?? 0,
+      roundQuestionCount: nullableNumericId(pick('RoundQuestionCount', 'roundQuestionCount')) ?? 0,
+      topic: String(pick('TopicName', 'topicName', 'Title', 'title') ?? '').trim(),
+    },
   };
 }
 

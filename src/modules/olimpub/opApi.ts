@@ -333,7 +333,7 @@ export async function showOpLeaderboard(
 
 export async function showOpScreen(
   eventId: number,
-  action: 'Op.ShowLobby' | 'Op.ShowTopics' | 'Op.ShowDraw',
+  action: 'Op.ShowLobby' | 'Op.ShowTopics' | 'Op.ShowDraw' | 'Op.ShowInterlude',
   payload: Record<string, unknown>
 ): Promise<unknown> {
   return postOpGameChange({
