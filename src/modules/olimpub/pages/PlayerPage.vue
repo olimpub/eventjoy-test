@@ -1208,14 +1208,12 @@ async function onSubmitted(payload: Record<string, unknown>) {
     await submitOpAnswer(numericEventId.value, {
       eventQuestionId: q.id,
       items: buildOpAnswerItems(q, payload),
-      correct: Boolean(payload.Correct),
-      ratio: typeof payload.Ratio === 'number' ? payload.Ratio : payload.Correct ? 1 : 0,
       elapsedMs: Math.min(cap, Math.max(0, elapsed)),
       extra: Boolean(q.ExtraGameId),
     });
   } catch {
     submitFailed.value += 1;
-    /* a helyi verdikt megmarad; a következő Stop pontozása nélkül esik ki */
+    /* a beküldés nem sikerült: a játékos újra próbálhatja (OpPlayerStage feloldja a zárat) */
   }
 }
 
