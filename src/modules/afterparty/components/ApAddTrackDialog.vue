@@ -7,8 +7,8 @@
     @update:model-value="emit('update:modelValue', $event)"
     @show="onShow"
   >
-    <q-card class="ad ap-dialog" flat bordered role="dialog" aria-label="Szám hozzáadása">
-      <header class="ad__head">
+    <q-card class="ap-add ap-dialog" flat bordered role="dialog" aria-label="Szám hozzáadása">
+      <header class="ap-add__head">
         <div>
           <p class="ap-kicker">Setlist</p>
           <h3>Hozzáadás</h3>
@@ -18,13 +18,13 @@
         </button>
       </header>
 
-      <div class="ad__tabs" role="tablist">
+      <div class="ap-add__tabs" role="tablist">
         <button
           v-for="tab in tabs"
           :key="tab.id"
           type="button"
           role="tab"
-          class="ad__tab"
+          class="ap-add__tab"
           :class="{ 'is-on': mode === tab.id }"
           :aria-selected="mode === tab.id"
           @click="selectMode(tab.id)"
@@ -34,9 +34,9 @@
         </button>
       </div>
 
-      <div class="ad__body">
+      <div class="ap-add__body">
         <!-- ============ KATALÓGUS ============ -->
-        <div v-if="mode === 'catalog'" class="ad__pane ad__pane--catalog">
+        <div v-if="mode === 'catalog'" class="ap-add__pane ap-add__pane--catalog">
           <input
             v-model="catalogQuery"
             class="dk-field"
@@ -45,42 +45,42 @@
             aria-label="Katalógus keresés"
             @input="onCatalogSearch"
           />
-          <div class="ad__filters">
-            <label class="ad__chip">
+          <div class="ap-add__filters">
+            <label class="ap-add__chip">
               <input v-model="catalogHungarianOnly" type="checkbox" @change="runCatalogSearch" />
               Magyar
             </label>
-            <select v-model="catalogEra" class="dk-field ad__select" aria-label="Korszak" @change="runCatalogSearch">
+            <select v-model="catalogEra" class="dk-field ap-add__select" aria-label="Korszak" @change="runCatalogSearch">
               <option value="">Minden korszak</option>
               <option v-for="era in eraOptions" :key="era.Code" :value="era.Code">{{ era.LabelHu }}</option>
             </select>
-            <select v-model="catalogGenre" class="dk-field ad__select" aria-label="Műfaj" @change="runCatalogSearch">
+            <select v-model="catalogGenre" class="dk-field ap-add__select" aria-label="Műfaj" @change="runCatalogSearch">
               <option value="">Minden műfaj</option>
               <option v-for="genre in genreOptions" :key="genre.Code" :value="genre.Code">{{ genre.LabelHu }}</option>
             </select>
-            <select v-model="catalogSort" class="dk-field ad__select" aria-label="Rendezés" @change="runCatalogSearch">
+            <select v-model="catalogSort" class="dk-field ap-add__select" aria-label="Rendezés" @change="runCatalogSearch">
               <option value="artist">Rendezés: alap</option>
               <option value="popularity">Rendezés: népszerűség</option>
             </select>
           </div>
-          <p class="ad__meta">{{ store.catalogLoading ? 'Keresés…' : catalogMeta }}</p>
+          <p class="ap-add__meta">{{ store.catalogLoading ? 'Keresés…' : catalogMeta }}</p>
 
           <p
             v-if="!store.catalogLoading && store.catalogTotal > 0 && !store.catalog.length"
-            class="ad__empty"
+            class="ap-add__empty"
           >
             A szerver {{ store.catalogTotal }} találatot jelzett, de a sorok nem jeleníthetők meg. Frissítsd a
             keresést; ha továbbra is üres, jelezd.
           </p>
-          <p v-else-if="!store.catalogLoading && !store.catalog.length" class="ad__empty">
+          <p v-else-if="!store.catalogLoading && !store.catalog.length" class="ap-add__empty">
             Nincs találat a szűrőkre.
           </p>
 
-          <div class="ad__list" role="list" aria-label="Katalógus találatok">
-            <article v-for="track in store.catalog" :key="track.Id" class="ad-row" role="listitem">
-              <div class="ad-row__main">
-                <p class="ad-row__title">{{ catalogLine(track) }}</p>
-                <p class="ad-row__sub">
+          <div class="ap-add__list" role="list" aria-label="Katalógus találatok">
+            <article v-for="track in store.catalog" :key="track.Id" class="ap-add-row" role="listitem">
+              <div class="ap-add-row__main">
+                <p class="ap-add-row__title">{{ catalogLine(track) }}</p>
+                <p class="ap-add-row__sub">
                   {{ track.EraLabelHu }} · {{ track.GenreLabelHu }}
                   <span v-if="track.PopularityScore != null" class="ap-pill ap-pill--pop">{{ track.PopularityScore }}</span>
                   <span v-if="track.IsHungarian" class="ap-pill">HU</span>
@@ -88,7 +88,7 @@
                   <span v-if="track.MediaBlobUrl" class="ap-source is-local">Local</span>
                 </p>
               </div>
-              <div class="ad-row__actions">
+              <div class="ap-add-row__actions">
                 <button
                   type="button"
                   class="dk-btn"
@@ -107,7 +107,7 @@
             <button
               v-if="canLoadMoreCatalog"
               type="button"
-              class="dk-btn ad__more"
+              class="dk-btn ap-add__more"
               :disabled="busy || store.catalogLoading"
               @click="loadMoreCatalog"
             >
@@ -117,21 +117,21 @@
         </div>
 
         <!-- ============ POOL ============ -->
-        <div v-else-if="mode === 'pool'" class="ad__pane ad__pane--scroll">
-          <p class="ad__meta">{{ store.poolLoading ? 'Pool betöltése…' : `${poolRows.length} szám az esemény poolban` }}</p>
-          <p v-if="!store.poolLoading && !poolRows.length" class="ad__empty">
+        <div v-else-if="mode === 'pool'" class="ap-add__pane ap-add__pane--scroll">
+          <p class="ap-add__meta">{{ store.poolLoading ? 'Pool betöltése…' : `${poolRows.length} szám az esemény poolban` }}</p>
+          <p v-if="!store.poolLoading && !poolRows.length" class="ap-add__empty">
             Az esemény poolja üres. A katalógusból vehetsz fel számokat.
           </p>
-          <article v-for="(item, index) in poolRows" :key="item.PoolId" class="ad-row">
-            <div class="ad-row__main">
-              <p class="ad-row__title">{{ poolLine(item) }}</p>
-              <p class="ad-row__sub">
+          <article v-for="(item, index) in poolRows" :key="item.PoolId" class="ap-add-row">
+            <div class="ap-add-row__main">
+              <p class="ap-add-row__title">{{ poolLine(item) }}</p>
+              <p class="ap-add-row__sub">
                 {{ item.EraLabelHu }} · {{ item.GenreLabelHu }}
                 <span v-if="item.InSetlist" class="ap-pill">Setlistben</span>
                 <span v-if="item.MediaBlobUrl" class="ap-source is-local">Local</span>
               </p>
             </div>
-            <div class="ad-row__actions">
+            <div class="ap-add-row__actions">
               <button type="button" class="dk-icon" aria-label="Fel" :disabled="busy || index === 0" @click="movePool(item, -1)">
                 <q-icon name="sym_r_keyboard_arrow_up" size="22px" />
               </button>
@@ -162,9 +162,9 @@
         </div>
 
         <!-- ============ ÚJ SZÁM ============ -->
-        <div v-else-if="mode === 'new'" class="ad__pane ad__pane--scroll">
-          <p class="ad__meta">Alapértelmezett lejátszás: helyi katalógus / feltöltött hang (Local).</p>
-          <form class="ad__form" @submit.prevent="createStreamTrack">
+        <div v-else-if="mode === 'new'" class="ap-add__pane ap-add__pane--scroll">
+          <p class="ap-add__meta">Alapértelmezett lejátszás: helyi katalógus / feltöltött hang (Local).</p>
+          <form class="ap-add__form" @submit.prevent="createStreamTrack">
             <input v-model="streamDraft.Title" class="dk-field" required placeholder="Cím" />
             <input v-model="streamDraft.Artist" class="dk-field" placeholder="Előadó" />
             <select v-if="!AP_HIDE_YT_UI" v-model="streamDraft.SourceType" class="dk-field" aria-label="Forrás">
@@ -183,14 +183,14 @@
             </button>
           </form>
 
-          <q-expansion-item class="ad__upload" dense expand-separator label="Haladó: saját hangfájl (Local)">
-            <div class="ad__upload-card" :class="{ 'is-busy': uploadBusy }">
-              <p class="ad__meta">MP3 vagy WAV (max. 20&nbsp;MB) – az EventJoy afterparty tárhelyére kerül.</p>
-              <label class="ad__pick" :class="{ 'has-file': selectedFile }">
+          <q-expansion-item class="ap-add__upload" dense expand-separator label="Haladó: saját hangfájl (Local)">
+            <div class="ap-add__upload-card" :class="{ 'is-busy': uploadBusy }">
+              <p class="ap-add__meta">MP3 vagy WAV (max. 20&nbsp;MB) – az EventJoy afterparty tárhelyére kerül.</p>
+              <label class="ap-add__pick" :class="{ 'has-file': selectedFile }">
                 <input
                   ref="trackFileInput"
                   type="file"
-                  class="ad__sr"
+                  class="ap-add__sr"
                   accept=".mp3,.wav,audio/mpeg,audio/mp3,audio/wav,audio/x-wav"
                   :disabled="busy || uploadBusy"
                   @change="onTrackFile"
@@ -200,13 +200,13 @@
               </label>
               <div
                 v-if="uploadBusy"
-                class="ad__prog"
+                class="ap-add__prog"
                 role="progressbar"
                 :aria-valuenow="uploadProgress"
                 aria-valuemin="0"
                 aria-valuemax="100"
               >
-                <span class="ad__bar" :style="{ width: uploadProgress + '%' }" />
+                <span class="ap-add__bar" :style="{ width: uploadProgress + '%' }" />
               </div>
               <input v-model="draft.Title" class="dk-field" placeholder="Cím (üresen: fájlnévből)" :disabled="uploadBusy" />
               <input v-model="draft.Artist" class="dk-field" placeholder="Előadó" :disabled="uploadBusy" />
@@ -452,8 +452,8 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 </script>
 
 <style scoped>
-.ad.q-card,
-.ad {
+.ap-add.q-card,
+.ap-add {
   position: relative;
   z-index: 1;
   pointer-events: auto;
@@ -470,19 +470,19 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   overflow: hidden;
 }
 
-.ad__head {
+.ap-add__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.ad__head h3 {
+.ap-add__head h3 {
   margin: 2px 0 0;
   font-size: 1.3rem;
 }
 
-.ad__tabs {
+.ap-add__tabs {
   display: flex;
   gap: 4px;
   margin: 14px 0 12px;
@@ -492,7 +492,7 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   background: rgba(7, 11, 20, 0.65);
 }
 
-.ad__tab {
+.ap-add__tab {
   display: inline-flex;
   flex: 1;
   align-items: center;
@@ -509,13 +509,13 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   transition: background 0.15s ease, color 0.15s ease;
 }
 
-.ad__tab.is-on {
+.ap-add__tab.is-on {
   background: linear-gradient(95deg, rgba(245, 185, 66, 0.24), rgba(14, 165, 233, 0.18));
   color: var(--ap-gold-soft);
   box-shadow: inset 0 0 0 1px rgba(255, 247, 106, 0.25);
 }
 
-.ad__body {
+.ap-add__body {
   flex: 1 1 0;
   min-height: 0;
   display: flex;
@@ -525,21 +525,21 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   overflow: hidden;
 }
 
-.ad__pane--catalog {
+.ap-add__pane--catalog {
   flex: 1 1 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-.ad__pane--scroll {
+.ap-add__pane--scroll {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.ad__list {
+.ap-add__list {
   flex: 1 1 0;
   min-height: 120px;
   margin-top: 4px;
@@ -553,32 +553,32 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   gap: 8px;
 }
 
-.ad__more {
+.ap-add__more {
   width: 100%;
   margin: 4px 0 2px;
 }
 
-.ad__pane {
+.ap-add__pane {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
 }
 
-.ad__filters {
+.ap-add__filters {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
 
-.ad__select {
+.ap-add__select {
   flex: 1 1 140px;
   width: auto;
   min-width: 120px;
 }
 
-.ad__chip {
+.ap-add__chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -591,13 +591,13 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   cursor: pointer;
 }
 
-.ad__meta {
+.ap-add__meta {
   margin: 2px 0;
   color: var(--ap-muted);
   font-size: 0.78rem;
 }
 
-.ad__empty {
+.ap-add__empty {
   margin: 8px 0;
   padding: 22px 12px;
   border: 1px dashed var(--ap-line);
@@ -606,7 +606,7 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   text-align: center;
 }
 
-.ad-row {
+.ap-add-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -618,12 +618,12 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   background: rgba(7, 11, 20, 0.5);
 }
 
-.ad-row__main {
+.ap-add-row__main {
   flex: 1 1 220px;
   min-width: 0;
 }
 
-.ad-row__title {
+.ap-add-row__title {
   margin: 0;
   overflow: hidden;
   font-size: 0.92rem;
@@ -632,7 +632,7 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   white-space: nowrap;
 }
 
-.ad-row__sub {
+.ap-add-row__sub {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -642,7 +642,7 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   font-size: 0.76rem;
 }
 
-.ad-row__actions {
+.ap-add-row__actions {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -658,13 +658,13 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   letter-spacing: 0;
 }
 
-.ad__form {
+.ap-add__form {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.ad__upload {
+.ap-add__upload {
   margin-top: 10px;
   border-radius: 14px;
   border: 1px solid var(--ap-line);
@@ -672,13 +672,13 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   overflow: hidden;
 }
 
-.ad__upload :deep(.q-item) {
+.ap-add__upload :deep(.q-item) {
   color: var(--ap-muted);
   font-size: 0.85rem;
   font-weight: 650;
 }
 
-.ad__upload-card {
+.ap-add__upload-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -686,12 +686,12 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   border-top: 1px dashed rgba(255, 247, 106, 0.3);
 }
 
-.ad__upload-card.is-busy {
+.ap-add__upload-card.is-busy {
   opacity: 0.92;
   pointer-events: none;
 }
 
-.ad__pick {
+.ap-add__pick {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -706,19 +706,19 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   cursor: pointer;
 }
 
-.ad__pick.has-file {
+.ap-add__pick.has-file {
   color: var(--ap-ink);
   border-color: rgba(14, 165, 233, 0.45);
 }
 
-.ad__prog {
+.ap-add__prog {
   height: 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
 }
 
-.ad__bar {
+.ap-add__bar {
   display: block;
   height: 100%;
   border-radius: inherit;
@@ -726,7 +726,7 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
   transition: width 0.15s ease;
 }
 
-.ad__sr {
+.ap-add__sr {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -740,7 +740,7 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 
 /* Mobil: teljes képernyő – safe-area betartása. */
 @media (max-width: 1023px) {
-  .ad {
+  .ap-add {
     width: 100vw;
     height: 100dvh;
     padding-top: calc(18px + env(safe-area-inset-top));
@@ -749,12 +749,12 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 }
 
 @media (max-width: 520px) {
-  .ad__tab {
+  .ap-add__tab {
     flex-direction: column;
     gap: 2px;
     font-size: 0.7rem;
   }
-  .ad-row__actions {
+  .ap-add-row__actions {
     width: 100%;
     justify-content: flex-end;
   }
