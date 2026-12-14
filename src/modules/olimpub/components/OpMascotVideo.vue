@@ -14,6 +14,7 @@
     preload="auto"
     @loadeddata="tryPlay"
     @canplay="tryPlay"
+    @playing="onPlaying"
     @error="onError"
   />
   <img
@@ -28,6 +29,8 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+export type OpMascotPlaybackOutcome = 'playing' | 'blocked' | 'error' | 'poster-only';
+
 const props = withDefaults(
   defineProps<{
     src?: string | null;
@@ -37,12 +40,20 @@ const props = withDefaults(
   { src: null, poster: '', loop: true }
 );
 
+const emit = defineEmits<{
+  playback: [payload: { outcome: OpMascotPlaybackOutcome; reason?: string }];
+}>();
+
 const fallback = ref(false);
 const videoEl = ref<HTMLVideoElement | null>(null);
 
 /** Első érintés / kattintás: a telefon (iOS Alacsony fogyasztás, Android adatkímélő) a némított autoplay-t is blokkolhatja. */
 const GESTURE_EVENTS = ['touchstart', 'pointerdown', 'click', 'keydown'] as const;
 let gestureArmed = false;
+
+function emitPlayback(outcome: OpMascotPlaybackOutcome, reason?: string) {
+  emit('playback', { outcome, reason });
+}
 
 function disarmGesture() {
   if (!gestureArmed) return;
@@ -59,6 +70,14 @@ function armGesture() {
 function onGesture() {
   disarmGesture();
   tryPlay();
+}
+
+function onPlaying() {
+  emitPlayback('playing');
+}
+
+function reportPosterOnly() {
+  if ((!props.src || fallback.value) && props.poster) emitPlayback('poster-only');
 }
 
 /**
@@ -81,12 +100,20 @@ function tryPlay() {
   let result: Promise<void> | undefined;
   try {
     result = el.play();
-  } catch {
+  } catch (error) {
+    const name = error instanceof Error ? error.name : '';
+    if (name === 'NotAllowedError') emitPlayback('blocked', name);
     armGesture();
     return;
   }
   if (result && typeof result.then === 'function') {
-    result.then(disarmGesture).catch(() => armGesture());
+    result
+      .then(disarmGesture)
+      .catch((error: unknown) => {
+        const name = error instanceof Error ? error.name : '';
+        if (name === 'NotAllowedError') emitPlayback('blocked', name);
+        armGesture();
+      });
   }
 }
 
@@ -95,17 +122,26 @@ function onVisible() {
 }
 
 function onError() {
+  const el = videoEl.value;
+  const code = el?.error?.code;
+  emitPlayback('error', code != null ? String(code) : undefined);
   fallback.value = true;
   disarmGesture();
+  void nextTick(reportPosterOnly);
 }
 
 watch(
   () => props.src,
   () => {
     fallback.value = false;
-    void nextTick(tryPlay);
+    void nextTick(() => {
+      tryPlay();
+      reportPosterOnly();
+    });
   }
 );
+
+watch([() => props.src, () => props.poster, fallback], () => reportPosterOnly(), { immediate: true });
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisible);
@@ -118,6 +154,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('pageshow', onVisible);
   disarmGesture();
 });
+
+defineExpose({ retryPlay: tryPlay });
 </script>
 
 <style scoped>

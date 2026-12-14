@@ -1,13 +1,18 @@
 <template>
   <section
     class="op-play__result op-interlude-verdict"
-    :class="verdict === 'ok' ? 'is-ok' : verdict === 'bad' ? 'is-bad' : 'is-skip'"
+    :class="{
+      'is-ok': verdict === 'ok',
+      'is-bad': verdict === 'bad',
+      'is-skip': verdict === 'skip',
+      'is-pending': verdict === 'pending',
+    }"
     aria-live="polite"
   >
-    <div v-if="verdict !== 'skip'" class="op-play__burst" aria-hidden="true">
+    <div v-if="verdict === 'ok' || verdict === 'bad'" class="op-play__burst" aria-hidden="true">
       <i v-for="n in 14" :key="n" :style="{ '--i': n }" />
     </div>
-    <div class="op-play__stamp">
+    <div class="op-play__stamp" :class="{ 'is-pending-stamp': verdict === 'pending' }">
       <q-icon :name="stampIcon" size="84px" />
     </div>
     <p>{{ title }}</p>
@@ -26,7 +31,7 @@ import { computed } from 'vue';
 
 const props = withDefaults(
   defineProps<{
-    verdict: 'ok' | 'bad' | 'skip';
+    verdict: 'ok' | 'bad' | 'skip' | 'pending';
     correctText?: string;
     typeLabel?: string;
     position?: number | null;
@@ -45,18 +50,21 @@ const props = withDefaults(
 const title = computed(() => {
   if (props.verdict === 'ok') return 'Jó!';
   if (props.verdict === 'bad') return 'Rossz!';
+  if (props.verdict === 'pending') return 'Eredmény…';
   return 'Nem válaszoltál';
 });
 
 const hint = computed(() => {
   if (props.verdict === 'ok') return 'Szép volt — várj a következőre.';
   if (props.verdict === 'bad') return 'Most nem jött össze.';
+  if (props.verdict === 'pending') return 'Számoljuk…';
   return 'A következő kérdésnél próbáld újra.';
 });
 
 const stampIcon = computed(() => {
   if (props.verdict === 'ok') return 'sym_r_check_circle';
   if (props.verdict === 'bad') return 'sym_r_cancel';
+  if (props.verdict === 'pending') return 'sym_r_hourglass_top';
   return 'sym_r_hourglass_empty';
 });
 </script>
@@ -79,6 +87,24 @@ const stampIcon = computed(() => {
 
 .op-play__stamp {
   animation: op-stamp-in 0.55s cubic-bezier(0.18, 1.4, 0.32, 1) both;
+}
+
+.op-play__stamp.is-pending-stamp {
+  animation: op-interlude-pulse 1.25s ease-in-out infinite;
+  color: #7dd3fc;
+  filter: drop-shadow(0 0 14px rgba(125, 211, 252, 0.45));
+}
+
+@keyframes op-interlude-pulse {
+  0%,
+  100% {
+    opacity: 0.82;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
 }
 
 .op-play__burst {
@@ -211,6 +237,10 @@ const stampIcon = computed(() => {
 
 .op-interlude-verdict.is-skip p:first-of-type {
   color: #f5b942;
+}
+
+.op-interlude-verdict.is-pending p:first-of-type {
+  color: #7dd3fc;
 }
 
 .op-interlude-verdict.is-ok .op-play__stamp {

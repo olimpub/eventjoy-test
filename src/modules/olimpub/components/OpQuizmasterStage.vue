@@ -23,8 +23,8 @@
         v-if="showSound"
         type="button"
         class="op-qm__tone"
-        :class="{ 'is-on': soundOpen, 'is-live': audioPlaying }"
-        :aria-label="soundOpen ? 'Hang bezárása' : 'Hang'"
+        :class="{ 'is-on': soundOpen, 'is-live': audioPlaying, 'is-need-start': musicGate }"
+        :aria-label="musicGate ? 'Hang — előbb indítsd el a zenét' : soundOpen ? 'Hang bezárása' : 'Hang'"
         :aria-expanded="soundOpen"
         @click="soundOpen = !soundOpen"
       >
@@ -49,7 +49,14 @@
               <q-icon name="close" size="18px" />
             </button>
           </div>
-          <button type="button" class="op-qm__cue" :disabled="!audioUrl" @click="toggleCue">
+          <button
+            type="button"
+            class="op-qm__cue"
+            :class="{ 'is-need-start': musicGate }"
+            :disabled="!audioUrl"
+            :aria-label="audioUrl ? (audioPlaying ? 'Zene leállítása' : 'Zene indítása') : 'Zene betöltése'"
+            @click="toggleCue"
+          >
             <q-icon :name="audioPlaying ? 'sym_r_stop' : 'sym_r_play_arrow'" size="26px" />
             {{ audioPlaying ? 'Leállítás' : audioUrl ? 'Indítás' : 'Betöltés…' }}
           </button>
@@ -79,9 +86,10 @@
       preload="metadata"
       @loadedmetadata="onAudioMeta"
       @timeupdate="onAudioTime"
-      @play="audioPlaying = true"
+      @play="onAudioPlay"
       @pause="audioPlaying = false"
       @ended="audioPlaying = false"
+      @error="onAudioError"
     />
     <div v-if="!started" class="op-qm__launch">
       <button type="button" class="op-qm__go" @click="startRound">
@@ -177,7 +185,9 @@
       type="button"
       class="op-qm__play"
       :class="{ 'is-next': canNext && !canFinish, 'is-end': canFinish }"
-      :disabled="liveBusy || Boolean(tipper) || (!canFinish && !canNext && phase !== 'ready' && phase !== 'paused')"
+      :disabled="playMainDisabled"
+      :aria-disabled="playMainDisabled"
+      :aria-label="playMainAriaLabel"
       @click="onMain"
     >
       <q-icon
@@ -186,6 +196,8 @@
       />
       {{ mainLabel }}
     </button>
+    <p v-if="musicGate" class="op-qm__music-hint">Előbb indítsd el a zenét</p>
+    <p v-else-if="musicLoadWarn" class="op-qm__music-warn">A zene nem tölthető be — indítás zene nélkül</p>
 
     <div class="op-qm__row">
       <button
@@ -219,25 +231,26 @@
       </button>
     </div>
 
-    <div class="op-qm__score" :class="{ 'is-solo': rulesActive }">
+    <div class="op-qm__row" :class="{ 'is-solo': rulesActive }">
       <button
         type="button"
-        class="is-adjust"
+        class="op-qm__tool is-adjust"
         aria-label="Pont hozzáadása vagy elvétele"
         @click="openAdjust"
       >
+        <q-icon name="sym_r_exposure" size="28px" aria-hidden="true" />
         ± Pont
       </button>
       <button
         v-if="!rulesActive"
         type="button"
-        class="is-rules"
+        class="op-qm__tool is-rules"
         :disabled="rulesBlocked || liveBusy"
         :title="rulesBlocked ? 'Kérdés közben nem vetíthető' : 'A játékszabály kivetítése a nagy képernyőre'"
         :aria-label="rulesBlocked ? 'Játékszabály (kérdés közben nem vetíthető)' : 'Játékszabály kivetítése'"
         @click="openGameRules"
       >
-        <q-icon name="sym_r_menu_book" size="22px" aria-hidden="true" />
+        <q-icon name="sym_r_menu_book" size="28px" aria-hidden="true" />
         Játékszabály
       </button>
     </div>
@@ -367,6 +380,7 @@ import { useQuasar } from 'quasar';
 import { useOlimpubStore } from 'src/stores/olimpub';
 import { readAxiosErrorMessage } from 'src/utils/apiPayload';
 import { opReactGlyph, roundScoringInfo } from '../constants';
+import { mosaicTrace } from '../opMosaicTrace';
 import {
   formatOpPenaltySum,
   liveAnswerCountFor,
@@ -539,6 +553,11 @@ const jumped = ref(false);
 const showResults = ref(false);
 const audioEl = ref<HTMLAudioElement | null>(null);
 const audioPlaying = ref(false);
+/** Zenés kérdésnél: true, ha a zene legalább egyszer elindult (latch). */
+const musicStarted = ref(false);
+const musicBypass = ref(false);
+const musicLoadWarn = ref(false);
+let musicLoadTimer: number | null = null;
 const audioNow = ref(0);
 const audioDur = ref(0);
 const scrub = ref(0);
@@ -672,6 +691,31 @@ const shownTime = computed(() => (scrubbing.value ? scrub.value : audioNow.value
 const seekPct = computed(() => (audioDur.value > 0 ? Math.min(100, (shownTime.value / audioDur.value) * 100) : 0));
 const showSound = computed(() => Boolean(props.audioUrl || props.hasAudio));
 
+function clearMusicLoadTimer() {
+  if (musicLoadTimer != null) {
+    window.clearTimeout(musicLoadTimer);
+    musicLoadTimer = null;
+  }
+}
+
+function resetMusicGate() {
+  musicStarted.value = false;
+  musicBypass.value = false;
+  musicLoadWarn.value = false;
+  clearMusicLoadTimer();
+}
+
+function scheduleMusicUrlTimeout() {
+  clearMusicLoadTimer();
+  if (!props.hasAudio || props.audioUrl) return;
+  musicLoadTimer = window.setTimeout(() => {
+    musicLoadTimer = null;
+    if (!showSound.value || musicStarted.value || props.audioUrl) return;
+    musicBypass.value = true;
+    musicLoadWarn.value = true;
+  }, 8000);
+}
+
 /* Ha a szerver nem támogatja a Range kéréseket, a böngésző nem tud tekerni (elölről indul). Ilyenkor a fájlt
    egyszer letöltjük, és helyi blob URL-ről játsszuk, amely mindig tekerhető. */
 const localAudioUrl = ref<string | null>(null);
@@ -725,8 +769,22 @@ watch(
     audioDur.value = 0;
     scrub.value = 0;
     soundOpen.value = false;
+    resetMusicGate();
+    scheduleMusicUrlTimeout();
+  },
+  { immediate: true }
+);
+
+watch(
+  () => props.audioUrl,
+  (url) => {
+    if (url) clearMusicLoadTimer();
   }
 );
+
+watch(phase, (next, prev) => {
+  if (next === 'ready' && prev !== 'ready') resetMusicGate();
+});
 
 function clockText(sec: number) {
   const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
@@ -762,6 +820,31 @@ const mainLabel = computed(() => {
   if (canFinish.value) return 'Vége';
   if (canNext.value) return isExtra() ? 'Folytatás' : 'Következő';
   return playLabel.value;
+});
+
+/** Kliens UI-zár: a kérdés Indítása csak zene-előjátszás után (menekülő út: bypass hiba/időtúllépés után). */
+const musicGate = computed(() => {
+  if (!showSound.value || musicBypass.value || musicStarted.value) return false;
+  if (liveIsThisQuestion()) return false;
+  if (canFinish.value || canNext.value) return false;
+  if (phase.value === 'paused') return false;
+  return phase.value === 'ready' || phase.value === 'done';
+});
+
+const playMainDisabled = computed(
+  () =>
+    liveBusy.value ||
+    Boolean(tipper.value) ||
+    musicGate.value ||
+    (!canFinish.value && !canNext.value && phase.value !== 'ready' && phase.value !== 'paused')
+);
+
+const playMainAriaLabel = computed(() => {
+  if (musicGate.value) return 'Kérdés indítása zárolva — előbb indítsd el a zenét';
+  if (canFinish.value) return 'Forduló vége';
+  if (canNext.value) return isExtra() ? 'Következő feladat' : 'Következő kérdés';
+  if (phase.value === 'paused') return 'Kérdés folytatása';
+  return 'Kérdés indítása';
 });
 
 function stopTick() {
@@ -907,6 +990,18 @@ function onAudioTime() {
   const el = audioEl.value;
   if (!el || scrubbing.value) return;
   audioNow.value = el.currentTime || 0;
+}
+
+function onAudioPlay() {
+  audioPlaying.value = true;
+  musicStarted.value = true;
+  musicLoadWarn.value = false;
+}
+
+function onAudioError() {
+  audioPlaying.value = false;
+  musicBypass.value = true;
+  musicLoadWarn.value = true;
 }
 
 function toggleCue() {
@@ -1139,6 +1234,7 @@ function resumeAfterHold() {
 
 async function start() {
   if (liveBusy.value) return;
+  if (musicGate.value) return;
   if (phase.value === 'paused' && pausedFrom.value) {
     resumeAfterHold();
     if (props.extraGameId !== 'EG2') syncPause(false);
@@ -1241,6 +1337,7 @@ function onMain() {
     void jump();
     return;
   }
+  if (musicGate.value) return;
   void start();
 }
 
@@ -1300,7 +1397,7 @@ async function jump() {
 /** Egységes ± pont lap: alap irány a plusz, az irányt a lapon lehet váltani; az `adjust` nyitott = irány. */
 function openAdjust() {
   adjust.value = 'plus';
-  adjustPoints.value = 1;
+  adjustPoints.value = props.extraGameId === 'EG3' ? 10 : 1;
 }
 
 /* Játékszabály a kivetítőn: futó kérdés (felolvasás / válaszidő) alatt nem vetíthető, mert a kérdés eltűnne a TV-ről.
@@ -1319,10 +1416,20 @@ watch(phase, (next) => {
   if (props.rulesActive && (next === 'read' || next === 'play')) emit('gameRules', 'dismiss', next);
 });
 
-function applyBuzzTip(name: string, teamName: string, teamId: number | null) {
-  if (props.extraGameId !== 'EG2') return;
-  if (tipper.value) return;
-  if (teamId != null && mosaicOutTeams.value.includes(teamId)) return;
+function applyBuzzTip(name: string, teamName: string, teamId: number | null, source = 'unknown') {
+  const traceBuzz = store.lastBuzz;
+  const traceMeta = () => ({
+    source,
+    eqId: traceBuzz?.eqId ?? null,
+    stateVersion: traceBuzz?.stateVersion ?? null,
+    sinceBuzzPingMs: traceBuzz?.receivedAt ? Date.now() - traceBuzz.receivedAt : null,
+  });
+  const skip = (reason: string) => {
+    mosaicTrace('applyBuzzTip skipped', { reason, name, teamName, teamId, phase: phase.value, ...traceMeta() });
+  };
+  if (props.extraGameId !== 'EG2') return skip('not EG2');
+  if (tipper.value) return skip('already has tipper');
+  if (teamId != null && mosaicOutTeams.value.includes(teamId)) return skip('team is out');
   const team =
     (teamId != null ? teams.value.find((row) => row.id === teamId) : undefined) ||
     teams.value.find((row) => row.name === teamName);
@@ -1332,6 +1439,13 @@ function applyBuzzTip(name: string, teamName: string, teamId: number | null) {
     teamId: team?.id ?? teamId,
     color: team?.color || '#38bdf8',
   };
+  mosaicTrace('applyBuzzTip applied', {
+    tipName: tipper.value.name,
+    tipTeam: tipper.value.team,
+    teamId: tipper.value.teamId,
+    phase: phase.value,
+    ...traceMeta(),
+  });
   audioEl.value?.pause();
   if (phase.value === 'play' || phase.value === 'read') pause();
   else emitClock();
@@ -1377,7 +1491,8 @@ watch(
     const buzz = store.lastBuzz;
     if (!buzz || buzz.eventId !== props.eventId) return;
     if (props.extraGameId !== 'EG2') return;
-    applyBuzzTip(buzz.nickname, buzz.teamName, buzz.teamId);
+    mosaicTrace('buzz received (QM watch)', { ...buzz, sinceBuzzPingMs: buzz.receivedAt ? Date.now() - buzz.receivedAt : null });
+    applyBuzzTip(buzz.nickname, buzz.teamName, buzz.teamId, 'buzz ping');
   }
 );
 
@@ -1394,7 +1509,7 @@ watch(
     const [name, team] = key.split('|');
     if (!name && !team) return;
     if (phase.value === 'ready' || phase.value === 'done') return;
-    applyBuzzTip(name, team, null);
+    applyBuzzTip(name, team, null, 'live state');
   }
 );
 
@@ -1589,6 +1704,8 @@ watch(
     stoppedOnServer.value = true;
     tipper.value = null;
     mosaicOutTeams.value = [];
+    resetMusicGate();
+    scheduleMusicUrlTimeout();
   }
 );
 
@@ -1596,6 +1713,7 @@ onUnmounted(() => {
   audioEl.value?.pause();
   stopTick();
   stopCountSync();
+  clearMusicLoadTimer();
 });
 </script>
 
@@ -1794,7 +1912,6 @@ onUnmounted(() => {
 .op-qm__play,
 .op-qm__row,
 .op-qm__judge,
-.op-qm__score,
 .op-qm__sample,
 .op-qm__note,
 .op-qm__jump {
@@ -2176,6 +2293,38 @@ onUnmounted(() => {
   cursor: default;
 }
 
+.op-qm__cue.is-need-start,
+.op-qm__tone.is-need-start {
+  animation: op-qm-cue-pulse 1.15s ease-in-out infinite;
+}
+
+.op-qm__music-hint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: #f5b942;
+  text-align: center;
+}
+
+.op-qm__music-warn {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fb7185;
+  text-align: center;
+  line-height: 1.35;
+}
+
+@keyframes op-qm-cue-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(245, 185, 66, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(245, 185, 66, 0.92);
+  }
+}
+
 .op-qm__seek-time {
   margin: 0;
   font-size: 12px;
@@ -2327,6 +2476,10 @@ onUnmounted(() => {
   margin-top: 12px;
 }
 
+.op-qm__row.is-solo {
+  grid-template-columns: 1fr;
+}
+
 .op-qm__tool {
   display: flex;
   flex-direction: column;
@@ -2401,6 +2554,16 @@ onUnmounted(() => {
   color: #2a1c04;
 }
 
+.op-qm__tool.is-adjust {
+  background: #f5b942;
+  color: #2a1c04;
+}
+
+.op-qm__tool.is-rules {
+  background: #c4b5fd;
+  color: #1e1033;
+}
+
 .op-qm__results {
   position: fixed;
   inset: 0;
@@ -2428,50 +2591,6 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 900;
   cursor: pointer;
-}
-
-.op-qm__score {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.op-qm__score button {
-  min-height: 64px;
-  border: 0;
-  border-radius: 18px;
-  font-size: 18px;
-  font-weight: 900;
-  cursor: pointer;
-}
-
-.op-qm__score.is-solo {
-  grid-template-columns: 1fr;
-}
-
-.op-qm__score button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 64px;
-}
-
-.op-qm__score .is-adjust {
-  background: #f5b942;
-  color: #2a1c04;
-}
-
-.op-qm__score .is-rules {
-  background: rgba(192, 132, 252, 0.28);
-  color: #f5d0fe;
-  font-size: 16px;
-}
-
-.op-qm__score button:disabled {
-  cursor: default;
-  opacity: 0.45;
 }
 
 .op-qm__rulesbar {

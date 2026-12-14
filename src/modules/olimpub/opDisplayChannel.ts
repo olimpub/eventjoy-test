@@ -345,6 +345,12 @@ function flattenCast(raw: unknown): Record<string, unknown> {
   return { ...cast, ...(nested || {}), ...(json || {}) };
 }
 
+/** A Cast / ping hordoz-e kifejezett tippelő mezőt (akkor is, ha üres: „nincs tippelő”). */
+export function castCarriesTip(raw: unknown): boolean {
+  const src = flattenCast(raw);
+  return ['TipName', 'tipName', 'MosaicTipName', 'mosaicTipName'].some((key) => key in src);
+}
+
 export interface OpNextCue {
   no: number;
   total: number;
@@ -599,9 +605,12 @@ export function commandFromCast(raw: unknown): OpDisplayCommand | null {
   if (face === 'interlude') {
     const interlude = opInterludeFromCast(src);
     if (!interlude) return null;
+    const kindRaw = String(src.Kind ?? src.kind ?? '').trim().toLowerCase();
+    const kind: OpDisplayCommand['kind'] =
+      kindRaw === 'game' || kindRaw === 'extra' ? 'game' : 'quiz';
     return asCommand({
       face: 'interlude',
-      kind: String(src.Kind ?? src.kind ?? '').trim().toLowerCase() === 'game' ? 'game' : 'quiz',
+      kind,
       title: interlude.topic,
       nonce: Number(src.Nonce ?? src.nonce) || Date.now(),
       interlude,

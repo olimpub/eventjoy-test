@@ -320,6 +320,7 @@ import {
   type OpPlayerFace,
 } from '../opDisplayChannel';
 import { resolveOpMediaUrl } from '../opMediaCache';
+import { mosaicTrace } from '../opMosaicTrace';
 import {
   buildOpRulesPoster,
   inferOpExtraGameId,
@@ -487,6 +488,41 @@ function currentStageQuestion(row: CatalogItem): OpEventQuestion | null {
 function isSpokenRow(row: CatalogItem | null | undefined) {
   if (!row) return false;
   return isNoOptionsType(currentStageQuestion(row)?.TypeCode);
+}
+
+/** Ugyanaz a játék-forduló jelzés, mint a színpad `:extra-game-id` / `isExtra()` (pl. `duel_speed` → EG1). */
+function isExtraGameRow(row: CatalogItem): boolean {
+  return (
+    Boolean(row.extraGameId) ||
+    row.kind === 'game' ||
+    Boolean(stageMarkForRound(row.roundTypeCode || '', row.title))
+  );
+}
+
+/** Színpad (`manual_display`, Mozaik EG2, Karaoke EG3): nincs kivetítő interlude — csak kvíz + Párbaj (EG1). */
+function isStageTypeRow(row: CatalogItem): boolean {
+  const code = String(row.roundTypeCode || '').trim().toLowerCase();
+  if (code === 'manual_display') return true;
+  const extraId = String(
+    row.extraGameId || inferOpExtraGameId(row.roundTypeCode, row.title) || stageMarkForRound(code, row.title)
+  )
+    .trim()
+    .toUpperCase();
+  return extraId === 'EG2' || extraId === 'EG3';
+}
+
+type OpInterludeAttemptResult =
+  | 'ok'
+  | 'not-live'
+  | 'no-options'
+  | 'not-extra'
+  | 'not-quiz-round'
+  | 'stage-type'
+  | `api-error: ${string}`;
+
+function resolveInterludeQuestionId(row: CatalogItem, stopped: OpEventQuestion, extra: boolean): number {
+  if (extra && row.extraQuestionId != null && row.extraQuestionId > 0) return row.extraQuestionId;
+  return stopped.id;
 }
 
 const stageSpoken = computed(() => isSpokenRow(openItem.value));
@@ -694,14 +730,31 @@ function roundHasAnswer(row: CatalogItem) {
   return live.ActiveRoundID === row.roundId && (live.AnswerCount || 0) > 0;
 }
 
+function roundStatusKey(code: string | undefined) {
+  return String(code || '').toLowerCase();
+}
+
+function roundIsPendingWait(st: string) {
+  return st === 'pending' || st === 'wait';
+}
+
+/** Reset engedély: zárt kör, válasz/progress, aktív forduló-jelzés (katalógus/szerver), nem csak „már indított kérdés”. */
 function roundHasProgress(row: CatalogItem) {
   if (roundClosedNow(row) || roundHasAnswer(row)) return true;
+  if (row.status === 'live') return true;
   if (!fromLive.value || !props.eventId || row.roundId == null) {
     return row.status !== 'wait' || row.index > 1;
   }
+  const live = store.getGame(props.eventId).live;
+  if (live.ActiveRoundID === row.roundId) return true;
+  const round = quizRoundOf(row);
+  const roundSt = roundStatusKey(round?.StatusCode);
+  if (roundSt && !roundIsPendingWait(roundSt) && !roundIsClosed(round?.StatusCode || '')) {
+    return true;
+  }
   return quizQuestionsOf(row.roundId).some((item) => {
-    const st = String(item.StatusCode || '').toLowerCase();
-    return st !== 'pending' && st !== 'wait';
+    const st = roundStatusKey(item.StatusCode);
+    return !roundIsPendingWait(st);
   });
 }
 
@@ -842,7 +895,16 @@ async function onResetRoundRow(row: CatalogItem) {
       row.status = 'wait';
       row.index = 1;
     }
-    if (openItem.value?.id === row.id) openItem.value = null;
+    const resetThisRound =
+      openItem.value?.id === row.id ||
+      (openItem.value?.roundId != null && openItem.value.roundId === row.roundId);
+    if (resetThisRound) {
+      openItem.value = null;
+      lastClock = null;
+      lastProjection = null;
+      rulesState.value = null;
+      lastFace.value = '';
+    }
     resetProjectedPoints();
     $q.notify({
       type: 'positive',
@@ -1834,7 +1896,13 @@ async function enter(row: CatalogItem) {
     if (blockedByOtherRound(row)) return;
   }
   openItem.value = row;
-  if (!rowQuestionActive(row)) projectLobby(row);
+  if (rowQuestionActive(row)) return;
+  /* Újracsatlakozás / újrabelépés: ha a TV egy lezárt Színpad / szóbeli kérdésen áll, ott marad. */
+  if (displayHoldsStoppedStageQuestion(row)) {
+    console.info('[OP interlude]', { step: 'enter: keep last question (no lobby)', id: row.id });
+    return;
+  }
+  projectLobby(row);
 }
 
 async function onBegin(row: CatalogItem | null) {
@@ -1906,33 +1974,141 @@ async function onAdvance(row: CatalogItem | null) {
     const next = liveItems.value.find((item) => item.id === row.id);
     if (next) openItem.value = { ...next, index: row.total as number };
   }
-  /* A lezárt normál kvízkérdés összefoglalója (interlude) a lobby helyett megy ki; ha nem vetíthető, marad a lobby. */
+  /* Lezárt kérdés összefoglalója (interlude) a lobby helyett; ha nem vetíthető (pl. no_options), marad a lobby. */
   const stopped = at >= 0 ? qs[at] : undefined;
-  if (stopped && (await projectInterlude(row, stopped.id, stopped.TypeCode || ''))) return;
+  const extra = isExtraGameRow(row);
+  if (!stopped) {
+    console.info('[OP interlude]', {
+      roundTypeCode: row.roundTypeCode,
+      kind: row.kind,
+      extra,
+      stoppedId: undefined,
+      typeCode: undefined,
+      result: 'no-stopped-row',
+    });
+    projectLobby(openItem.value || row);
+    return;
+  }
+  const interludeQuestionId = resolveInterludeQuestionId(row, stopped, extra);
+  const result = await projectInterlude(
+    row,
+    interludeQuestionId,
+    stopped.TypeCode || '',
+    { extra }
+  );
+  console.info('[OP interlude]', {
+    roundTypeCode: row.roundTypeCode,
+    kind: row.kind,
+    extra,
+    stoppedId: stopped.id,
+    typeCode: stopped.TypeCode,
+    interludeQuestionId,
+    result,
+  });
+  if (result === 'ok') return;
+  if (result === 'stage-type' || result === 'no-options') {
+    /* Színpad / szóbeli kérdés: nincs interlude és nincs Váróterem sem — a kijelző az utolsó kérdésen marad,
+       amíg a kvízmester el nem indítja a következőt (Op.StartQuestion / Op.StartExtraQuestion). */
+    holdLastQuestionOnDisplay(row, extra);
+    return;
+  }
+  /* Egyéb ('not-live', 'api-error', ...): hiba esetén a lobby a tartalék. */
   projectLobby(openItem.value || row);
 }
 
 /**
- * Op.ShowInterlude: lezárt kérdés összefoglaló a kivetítőre és a játékosok telefonjára (a játékos itt kapja meg az
- * eredményét). Extra játéknál és szóbeli (no_options) kérdésnél a szerver nem vált képernyőt, ezért ott nem hívjuk.
- * Igaz, ha az összefoglaló kiment.
+ * Két kérdés között a kijelző a lezárt kérdésen marad (nem küldünk Op.ShowLobby-t). A QM helyi állapota ehhez igazodik:
+ * a `lastFace` nem változik (marad `question`, így a lobby-figyelő sem ír felül), a `lastProjection` a LEZÁRT kérdést
+ * (done órával, a megoldás látszásával) vetíti újra — nem az időközben továbblépett `openItem`-et.
  */
-async function projectInterlude(row: CatalogItem, eventQuestionId: number, typeCode: string): Promise<boolean> {
+function holdLastQuestionOnDisplay(stoppedRow: CatalogItem, extra: boolean) {
+  const rules = rulesState.value;
+  if (rules && lastFace.value === 'rules') {
+    /* A szabály-plakát még kint van: a TV marad, de a szabály-visszaállító állapot érvénytelen (új kérdés jön). */
+    lastFace.value = rules.prevFace;
+  }
+  rulesState.value = null;
+  const totalMs = lastClock?.totalMs || Math.max(0, stageTimeSec(stoppedRow)) * 1000;
+  const published = lastPublishedCommand.value;
+  const showCorrect = published?.face === 'question' && Boolean(published.showCorrect);
+  lastClock = null;
+  if (lastFace.value === 'question') {
+    lastProjection = {
+      face: 'question',
+      run: () =>
+        projectQuestion(
+          stoppedRow,
+          { phase: 'done', totalMs, leftMs: 0, endsAt: 0, hold: false },
+          { showCorrect }
+        ),
+    };
+  }
+  console.info('[OP interlude]', { step: 'hold last question (no lobby)', extra, lastFace: lastFace.value, showCorrect });
+}
+
+/**
+ * Igaz, ha a kijelzőn egy Színpad / szóbeli kérdés lezárt képe áll (szerver `Screen` = question, a kérdés lezárva,
+ * ugyanabban a fordulóban / játékban): ilyenkor a belépés / újravetítés nem dobja le a TV-t a Váróteremre.
+ */
+function displayHoldsStoppedStageQuestion(row: CatalogItem): boolean {
   if (!fromLive.value || !props.eventId) return false;
-  if (row.extraGameId || row.kind === 'game') return false;
-  if ((row.roundTypeCode || 'main_quiz') !== 'main_quiz') return false;
-  if (isNoOptionsType(typeCode)) return false;
-  const eventId = props.eventId;
-  try {
-    await showOpScreen(eventId, 'Op.ShowInterlude', { EventQuestionID: eventQuestionId });
-  } catch {
+  if (lastFace.value && lastFace.value !== 'question') return false;
+  const game = store.getGame(props.eventId);
+  const live = game.live;
+  if (String(live.Screen || '').trim().toLowerCase() !== 'question') return false;
+  const extraId = String(row.extraGameId || inferOpExtraGameId(row.roundTypeCode, row.title) || '').toUpperCase();
+  const isExtra = Boolean(row.extraGameId) || extraId === 'EG2' || extraId === 'EG3';
+  const status = String((isExtra ? live.ExtraQuestionStatus : '') || live.QuestionStatus || '').toLowerCase();
+  if (status !== 'stopped') return false;
+  if (isExtra) {
+    if (live.ExtraGameId && extraId && String(live.ExtraGameId).toUpperCase() !== extraId) return false;
+  } else if (row.roundId == null || live.ActiveRoundID !== row.roundId) {
     return false;
+  }
+  if (isStageTypeRow(row)) return true;
+  const qid = live.ActiveEventQuestionID;
+  const stopped = qid != null ? game.questions.find((item) => item.id === qid) : undefined;
+  return isNoOptionsType(stopped?.TypeCode);
+}
+
+/**
+ * Op.ShowInterlude: lezárt kérdés összefoglaló a kivetítőre (normál kvíznél a játékosok telefonján is).
+ * Szóbeli (no_options) no-op. Extra: csak Párbaj (`duel_speed` / EG1). Színpad (`manual_display`, EG2/EG3) → nem hívjuk.
+ */
+async function projectInterlude(
+  row: CatalogItem,
+  questionId: number,
+  typeCode: string,
+  opts?: { extra?: boolean }
+): Promise<OpInterludeAttemptResult> {
+  if (!fromLive.value || !props.eventId) return 'not-live';
+  if (isStageTypeRow(row)) return 'stage-type';
+  if (isNoOptionsType(typeCode)) return 'no-options';
+  const extra = Boolean(opts?.extra);
+  if (extra) {
+    if (!isExtraGameRow(row)) return 'not-extra';
+  } else {
+    if (isExtraGameRow(row)) return 'not-quiz-round';
+    if ((row.roundTypeCode || 'main_quiz') !== 'main_quiz') return 'not-quiz-round';
+  }
+  const eventId = props.eventId;
+  const payload = extra
+    ? { Kind: 'extra', ExtraQuestionID: questionId }
+    : { EventQuestionID: questionId };
+  try {
+    await showOpScreen(eventId, 'Op.ShowInterlude', payload);
+  } catch (error) {
+    const message = readAxiosErrorMessage(error, 'Az interlude nem ment ki.');
+    return `api-error: ${message}`;
   }
   lastClock = null;
   rulesState.value = null;
   lastFace.value = 'interlude';
-  lastProjection = { face: 'interlude', run: () => void projectInterlude(row, eventQuestionId, typeCode) };
-  return true;
+  lastProjection = {
+    face: 'interlude',
+    run: () => void projectInterlude(row, questionId, typeCode, opts),
+  };
+  return 'ok';
 }
 
 /** Előre / hátra a forduló kérdései között (pl. szakadás után egy kérdés újravetítéséhez). A kérdést a kvízmester indítja. */
@@ -1969,6 +2145,7 @@ async function onStep(row: CatalogItem | null, direction: -1 | 1) {
     eventQuestionId: target.id,
     status: 'live',
   };
+  if (displayHoldsStoppedStageQuestion(row)) return;
   projectLobby(openItem.value);
 }
 
@@ -2006,10 +2183,23 @@ function castMosaicClock(
   if (!mosaic) return;
   const hold = Boolean(clock.hold) || clock.phase === 'paused';
   if (!hold && clock.phase !== 'play') return;
-  const key = `${clock.phase}|${hold}|${clock.tipName || ''}|${(clock.outTeamIds || []).join(',')}`;
-  if (key === lastMosaicCastKey && Date.now() - lastMosaicCastAt < 500) return;
+  const key = `${clock.phase}|${hold}|${clock.tipName || ''}|${clock.tipTeam || ''}|${(clock.outTeamIds || []).join(',')}`;
+  if (key === lastMosaicCastKey && Date.now() - lastMosaicCastAt < 500) {
+    mosaicTrace('castMosaicClock deduped', { key });
+    return;
+  }
   lastMosaicCastKey = key;
   lastMosaicCastAt = Date.now();
+  const traceBuzz = store.lastBuzz;
+  const castSentAt = mosaicTrace('castMosaicClock send', {
+    phase: clock.phase,
+    hold,
+    tipName: clock.tipName || '',
+    tipTeam: clock.tipTeam || '',
+    eqId: traceBuzz?.eqId ?? null,
+    stateVersion: traceBuzz?.stateVersion ?? null,
+    sinceBuzzPingMs: traceBuzz?.receivedAt ? Date.now() - traceBuzz.receivedAt : null,
+  });
   void castOpDisplay(props.eventId, {
     Face: 'question',
     Kind: 'game',
@@ -2023,7 +2213,23 @@ function castMosaicClock(
     TipTeam: clock.tipTeam || '',
     MosaicBlocked: hold,
     MosaicOutTeamIds: clock.outTeamIds || [],
-  }).catch(() => undefined);
+  })
+    .then(() => {
+      mosaicTrace('castMosaicClock response', {
+        phase: clock.phase,
+        tipName: clock.tipName || '',
+        eqId: traceBuzz?.eqId ?? null,
+        stateVersion: traceBuzz?.stateVersion ?? null,
+        castSentAt,
+        httpMs: Date.now() - castSentAt,
+        sinceBuzzPingMs: traceBuzz?.receivedAt ? Date.now() - traceBuzz.receivedAt : null,
+      });
+    })
+    .catch(() => {
+      /* A sikertelen Cast ne ragadjon be a dedup kulcsba: a következő azonos állapot újra elküldhető. */
+      if (lastMosaicCastKey === key) lastMosaicCastKey = '';
+      mosaicTrace('castMosaicClock failed', { key, castSentAt, httpMs: Date.now() - castSentAt });
+    });
 }
 
 function onClock(

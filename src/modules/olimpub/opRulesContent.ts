@@ -137,9 +137,10 @@ function tilesFor(variant: OpRulesVariant, ctx: OpRulesContext): OpRulesBadge[] 
         { icon: 'sym_r_gavel', label: 'Kvízmester dönt' },
       ];
     case 'karaoke':
+      /* Kimenő fellépő: csapata +10 (nem „pro” egyedi pont). */
       return [
-        { icon: 'sym_r_mic', label: 'Előadás' },
-        { icon: 'sym_r_gavel', label: 'Kvízmester pontoz' },
+        { icon: 'sym_r_mic', label: 'Kimész és énekelsz' },
+        { icon: 'sym_r_groups', label: 'Csapatod kap pontot' },
         { icon: 'sym_r_theater_comedy', label: 'Show' },
       ];
     default:
@@ -187,7 +188,7 @@ function scoringFor(variant: OpRulesVariant): OpRulesScoring {
         ],
       };
     case 'karaoke':
-      return { badges: [{ icon: 'sym_r_star', label: 'Pro', value: '+20' }] };
+      return { badges: [{ icon: 'sym_r_star', label: 'Fellépő csapata', value: '+10' }] };
     default:
       return { badges: [{ icon: 'sym_r_scoreboard', label: 'Kézi pont' }] };
   }
@@ -213,9 +214,9 @@ function flowFor(variant: OpRulesVariant): OpRulesFlowStep[] {
       ];
     case 'karaoke':
       return [
-        { icon: 'sym_r_assignment', label: 'Feladat' },
-        { icon: 'sym_r_mic', label: 'Előadás' },
-        { icon: 'sym_r_star', label: 'Pont' },
+        { icon: 'sym_r_mic', label: 'Kimegy' },
+        { icon: 'sym_r_mic', label: 'Énekel' },
+        { icon: 'sym_r_star', label: '+10 csapatnak' },
       ];
     default:
       return [];

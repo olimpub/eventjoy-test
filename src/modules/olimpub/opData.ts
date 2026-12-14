@@ -667,6 +667,8 @@ export interface OpLiveState {
   MyAnswerSubmitted?: boolean;
   /** Interlude képernyőn: a szerver ítélete a játékos válaszáról (`null` = nem válaszolt / nem interlude). */
   MyAnswerCorrect?: boolean | null;
+  /** Interlude képernyőn: `OP.tblAnswer.Ratio` (`0`..`1`), ha beküldött. */
+  MyAnswerRatio?: number | null;
   /** Interlude képernyőn: a `ScreenPayload` játékosnak szóló része (megoldás szövege, következő típus, sorszám). */
   Interlude?: OpLiveInterlude | null;
 }
@@ -909,7 +911,7 @@ function optionItemText(rec: Record<string, unknown>): string {
   ).trim();
 }
 
-function readListItems(value: unknown): OpListItem[] {
+export function readListItems(value: unknown): OpListItem[] {
   const parsed = unwrapNestedList(parseJsonText(value));
   if (!Array.isArray(parsed)) return [];
   const items: OpListItem[] = [];
@@ -1603,7 +1605,13 @@ function boolOrNull(value: unknown): boolean | null {
 function readOpLiveInterlude(base: Record<string, unknown>): Partial<OpLiveState> {
   const screen = String(base.Screen ?? base.screen ?? '').trim().toLowerCase();
   if (screen !== 'interlude') {
-    return { InterludeEventQuestionID: null, MyAnswerSubmitted: false, MyAnswerCorrect: null, Interlude: null };
+    return {
+      InterludeEventQuestionID: null,
+      MyAnswerSubmitted: false,
+      MyAnswerCorrect: null,
+      MyAnswerRatio: null,
+      Interlude: null,
+    };
   }
   let payload = base.ScreenPayload ?? base.screenPayload;
   if (typeof payload === 'string') {
@@ -1623,12 +1631,18 @@ function readOpLiveInterlude(base: Record<string, unknown>): Partial<OpLiveState
     return undefined;
   };
   const submitted = boolOrNull(base.MyAnswerSubmitted ?? base.myAnswerSubmitted) === true;
+  const ratioRaw = base.MyAnswerRatio ?? base.myAnswerRatio;
+  const ratioNum = ratioRaw == null || ratioRaw === '' ? null : Number(ratioRaw);
+  const ratio = submitted && Number.isFinite(ratioNum) ? ratioNum : null;
   return {
     InterludeEventQuestionID: nullableNumericId(
-      base.InterludeEventQuestionID ?? base.interludeEventQuestionID ?? pick('EventQuestionID', 'EventQuestionId')
+      base.InterludeEventQuestionID ??
+        base.interludeEventQuestionID ??
+        pick('EventQuestionID', 'EventQuestionId', 'ExtraQuestionID', 'ExtraQuestionId')
     ),
     MyAnswerSubmitted: submitted,
     MyAnswerCorrect: submitted ? boolOrNull(base.MyAnswerCorrect ?? base.myAnswerCorrect) : null,
+    MyAnswerRatio: ratio,
     Interlude: {
       correctText:
         boolOrNull(pick('ShowCorrect', 'showCorrect')) === false
