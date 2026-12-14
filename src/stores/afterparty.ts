@@ -453,7 +453,13 @@ export const useAfterpartyStore = defineStore('afterparty', {
         const session = readSession(payload.Session);
         if (session) this.session = session;
       }
-      if (Array.isArray(payload.Setlist) || payload.NowPlaying) this.replaceSetlist(payload, true);
+      if (
+        Array.isArray(payload.Setlist) ||
+        Array.isArray(payload.RecentlyPlayed) ||
+        hasList(payload, 'NowPlaying')
+      ) {
+        this.replaceSetlist(payload, true);
+      }
       if (Number.isFinite(version) && version > this.stateVersion) {
         this.stateVersion = version;
         this.versionReady = true;
@@ -678,6 +684,26 @@ export const useAfterpartyStore = defineStore('afterparty', {
           ? await this.change('Ap.AcceptWish', { WishId: wishId, TrackId: trackId })
           : await this.change('Ap.AddTrackToSetlist', { TrackId: trackId });
       await this.load(this.eventId as number, { silent: true });
+      return result;
+    },
+
+    async clearSetlist() {
+      const id = this.eventId;
+      if (id == null) throw new Error('Hiányzó esemény.');
+      const itemIds = new Set<number>();
+      if (this.nowPlaying) itemIds.add(this.nowPlaying.Id);
+      for (const row of this.setlist) itemIds.add(row.Id);
+      for (const row of this.recentlyPlayed) itemIds.add(row.Id);
+      const result = await this.change('Ap.ClearSetlist', {});
+      this.nowPlaying = null;
+      this.setlist = [];
+      this.recentlyPlayed = [];
+      for (const rowId of itemIds) {
+        delete this.reactionByItem[rowId];
+        delete this.pathByItem[rowId];
+        delete this.wishVoteByItem[rowId];
+      }
+      await this.load(id, { silent: true });
       return result;
     },
 

@@ -16,6 +16,16 @@
         >
           <q-icon name="sym_r_refresh" size="22px" :class="{ 'is-spinning': refreshing }" />
         </button>
+        <button
+          type="button"
+          class="dk-icon dk-icon--danger sl__clear"
+          aria-label="Setlist törlése"
+          title="Setlist törlése"
+          :disabled="!canClear || busy || refreshing"
+          @click="emit('clear')"
+        >
+          <q-icon name="sym_r_delete_sweep" size="22px" />
+        </button>
         <button type="button" class="dk-btn dk-btn--accent" :disabled="busy" @click="emit('add')">
           <q-icon name="sym_r_add" size="20px" />
           Hozzáadás
@@ -161,11 +171,14 @@ const props = defineProps<{
   busy?: boolean;
   /** Csendes újratöltés folyamatban (forgó ikon, tiltott gomb). */
   refreshing?: boolean;
+  /** Van setlist / előzmény / most szóló tétel – a teljes törlés gomb engedélyezése. */
+  canClear?: boolean;
 }>();
 
 const emit = defineEmits<{
   add: [];
   refresh: [];
+  clear: [];
   play: [item: ApSetlistItem];
   skip: [item: ApSetlistItem];
   hold: [item: ApSetlistItem];
@@ -237,6 +250,13 @@ function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.sl__clear {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .sl__head .is-spinning {
