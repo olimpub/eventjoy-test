@@ -161,6 +161,10 @@ export const useOlimpubStore = defineStore('olimpub', {
     detachSeq: 0,
     detachEventId: null as number | null,
     detachDisplayId: null as number | null,
+    /** Op.EventReset: a QM teljes visszaállította az eseményt. Külön számláló, mert a közvetlenül utána érkező
+        Op.ConnectionsChanged ping felülírná a `lastPingAction`-t, mielőtt a figyelők lefutnának. */
+    resetSeq: 0,
+    resetEventId: null as number | null,
     clearedExtraGames: {} as Record<string, string[]>,
   }),
   getters: {
@@ -212,6 +216,9 @@ export const useOlimpubStore = defineStore('olimpub', {
       const key = eventId != null && eventId !== '' ? String(eventId) : '';
       /* Mindenkit kiléptettek: a helyi tagok azonnal törlődnek (az üres GET-válasz egyébként nem írná felül őket). */
       if (key && action === 'Op.ClearTeamMembers') this.clearTeamMembers(key);
+      if (key && action === 'Op.EventReset') {
+        this.applyEventReset(key, Number(body.StateVersion ?? body.stateVersion));
+      }
       if (key && action === 'Op.DisconnectDisplays') {
         const displayId = Number(body.DisplayID ?? body.displayID ?? body.DisplayId ?? body.displayId);
         this.detachEventId = Number(eventId);
@@ -592,6 +599,46 @@ export const useOlimpubStore = defineStore('olimpub', {
         teamMembers: [],
         teams: prev.teams.map((team) => ({ ...team, MemberCount: 0 })),
       };
+    },
+    /**
+     * Op.EventReset: a szerver minden játékállapotot nullázott. A GET-válasz üres tag-/csapatlistája egyébként nem
+     * írná felül a helyi másolatot, ezért itt azonnal kiürítünk mindent, ami a korábbi játékból maradt, és a következő
+     * betöltés megint teljes lesz. A reset után a szerver StateVersion-je nő, így a `Math.max` őrök nem akadályozzák.
+     */
+    applyEventReset(eventId: number | string, stateVersion: number) {
+      const key = String(eventId);
+      const prev = this.getGame(eventId);
+      const knownVersion = prev.live.StateVersion || 0;
+      const nextVersion = Number.isFinite(stateVersion) && stateVersion > 0 ? stateVersion : knownVersion;
+      const timer = pingReloadTimers.get(key);
+      if (timer) {
+        window.clearTimeout(timer);
+        pingReloadTimers.delete(key);
+      }
+      this.games[key] = {
+        ...prev,
+        questions: prev.questions.map((row) => ({ ...row, StatusCode: 'pending' })),
+        teamMembers: [],
+        teams: prev.teams.map((team) => ({ ...team, MemberCount: 0 })),
+        penalties: [],
+        live: { ...emptyLive(), DisplayState: 'idle', Screen: 'idle', PlayerFace: 'idle', StateVersion: nextVersion },
+        displayCast: null,
+      };
+      const rest = { ...this.clearedExtraGames };
+      delete rest[key];
+      this.clearedExtraGames = rest;
+      this.lastPingAnswerCount = 0;
+      this.lastPingRosterCount = null;
+      this.lastPingHold = null;
+      this.lastPingLeftMs = null;
+      this.lastPingClockPhase = '';
+      this.lastPingCorrectFlg = null;
+      this.lastPingFace = '';
+      this.lastPingCast = null;
+      this.lastBuzz = null;
+      this.resetFullSync(key);
+      this.resetEventId = Number(eventId);
+      this.resetSeq += 1;
     },
     dropOwnTeam(eventId: number | string, eventUserId: number | null) {
       const key = String(eventId);

@@ -924,6 +924,29 @@ watch(
   }
 );
 
+/**
+ * Op.EventReset: a szerver alaphelyzetbe állította az eseményt és érvénytelenítette a kijelző tokeneket.
+ * PIN-es kivetítő: a leválasztott (újra PIN) nézetre vált, a helyi cast törlődik. Bejelentkezett (staff) kivetítő
+ * nem használ tokent, ezért ott csak a helyi cast-állapot törlődik és friss betöltés jön.
+ */
+watch(
+  () => store.resetSeq,
+  () => {
+    if (store.resetEventId !== eventId.value) return;
+    if (!authStore.isAuthenticated) {
+      detach();
+      return;
+    }
+    window.clearTimeout(fullCastTimer);
+    stopDraw();
+    stopReveal();
+    stopStanding();
+    command.value = null;
+    lastCastKey = '';
+    void resyncDisplay().catch(() => undefined);
+  }
+);
+
 async function reconnectWithPin() {
   const id = eventId.value;
   const pin = pinInput.value.replace(/\D/g, '');

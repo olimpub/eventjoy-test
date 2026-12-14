@@ -452,6 +452,53 @@ export async function clearOpTeamMembers(eventId: number, eventUserId?: number |
   });
 }
 
+export interface OpResetEventCounts {
+  rounds: number;
+  answers: number;
+  scores: number;
+  teamMembersCleared: number;
+  teamsDeleted: number;
+  connectionsDropped: number;
+}
+
+export interface OpResetEventResult {
+  eventId: number;
+  stateVersion: number | null;
+  counts: OpResetEventCounts;
+}
+
+/**
+ * Kvízmester / szervező: az esemény teljes OlimPub állapotának visszaállítása (nem visszavonható).
+ * A szerver pontosan a `Confirm: 'RESET'` értéket várja; ezt a függvény maga küldi, a gépeléses megerősítést a UI végzi.
+ */
+export async function resetOpEvent(eventId: number): Promise<OpResetEventResult> {
+  const data = (await postOpGameChange({
+    EventID: eventId,
+    Action: 'Op.ResetEvent',
+    Payload: { Confirm: 'RESET' },
+  })) as Record<string, unknown> | null;
+  const rec = data && typeof data === 'object' ? data : {};
+  const rawCounts = (rec.Counts ?? rec.counts) as Record<string, unknown> | undefined;
+  const counts = rawCounts && typeof rawCounts === 'object' ? rawCounts : {};
+  const num = (value: unknown) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const version = Number(rec.StateVersion ?? rec.stateVersion);
+  return {
+    eventId: num(rec.EventID ?? rec.eventId ?? eventId) || eventId,
+    stateVersion: Number.isFinite(version) ? version : null,
+    counts: {
+      rounds: num(counts.Rounds ?? counts.rounds),
+      answers: num(counts.Answers ?? counts.answers),
+      scores: num(counts.Scores ?? counts.scores),
+      teamMembersCleared: num(counts.TeamMembersCleared ?? counts.teamMembersCleared),
+      teamsDeleted: num(counts.TeamsDeleted ?? counts.teamsDeleted),
+      connectionsDropped: num(counts.ConnectionsDropped ?? counts.connectionsDropped),
+    },
+  };
+}
+
 /** Kvízmester / szervező: a kijelzők leválasztása. `displayId` nélkül mindegyiké. A BE érvényteleníti a tokent. */
 export async function disconnectOpDisplays(eventId: number, displayId?: number | null): Promise<unknown> {
   return postOpGameChange({

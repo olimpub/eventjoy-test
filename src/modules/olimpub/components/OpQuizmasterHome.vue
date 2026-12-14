@@ -2133,6 +2133,38 @@ watch(
   }
 );
 
+/**
+ * Op.EventReset: a szerver az egész eseményt alaphelyzetbe állította (ugyanezt a QM is, más QM / szervező is indíthatta).
+ * Minden helyi vetítés- és színpadállapot érvénytelen: a megnyitott kérdés / forduló (és vele a ± pont lap, a
+ * Játékszabály vezérlősáv és párbeszéd) bezárul, az utolsó vetítés és a szabály-visszaállító állapot nullázódik.
+ * Ha a QM épp a Kapcsolatok lapon van (ott indul a reset), ott marad; egyébként a kezdő menü jön.
+ */
+watch(
+  () => store.resetSeq,
+  () => {
+    if (!props.eventId || store.resetEventId !== props.eventId) return;
+    if (confirmOpen.value) answerConfirm(false);
+    openItem.value = null;
+    rulesState.value = null;
+    lastProjection = null;
+    lastClock = null;
+    lastFace.value = '';
+    lastPublishedCommand.value = null;
+    sent.value = '';
+    castNote.value = '';
+    busyKey.value = '';
+    roundRows.value = [];
+    roundError.value = '';
+    stopStandingsClock();
+    resetCeremony();
+    resetProjectedPoints();
+    if (area.value !== 'connections') area.value = null;
+    /* A szerver a játékos-felületet is `idle`-re állította: a QM-oldali jelzést nem kell újraküldeni. */
+    lastPlayerCue = 'idle';
+    void reloadLive();
+  }
+);
+
 async function onFinish(_row: CatalogItem | null) {
   openItem.value = null;
 }

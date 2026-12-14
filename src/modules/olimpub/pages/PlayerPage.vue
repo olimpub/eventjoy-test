@@ -1018,7 +1018,35 @@ const remainingRatio = computed(() => {
   return Math.max(0, Math.min(1, remainingSec.value / total));
 });
 
+/** A csapattagság megszűnt (QM kiléptetés vagy teljes reset): a helyi csapat-emlék törlődik, újra csapatot kell választani. */
+function forgetLocalTeam() {
+  localTeamId.value = null;
+  if (teamKey.value) localStorage.removeItem(teamKey.value);
+  joinError.value = '';
+}
+
 let lobbyInFlight = false;
+
+/**
+ * Op.EventReset: a szerver mindent nullázott és leválasztotta a játékosokat. A store már kiürítette a tagságot és a
+ * játékállapotot (`applyEventReset`); itt a helyi csapat-emlék, a mozaik tipp és a szünet/váró képernyő emléke törlődik,
+ * majd friss betöltés jön. Külön számláló figyeli, mert a `lastPingAction` egy következő ping után felülíródhat.
+ */
+watch(
+  () => store.resetSeq,
+  () => {
+    if (store.resetEventId == null || String(store.resetEventId) !== eventId.value) return;
+    forgetLocalTeam();
+    submitFailed.value = 0;
+    mosaicBusy.value = false;
+    resetMosaicQuestion();
+    idleScreen.value = '';
+    lastBreak.value = null;
+    void syncMascotPackForTeam(null);
+    void refreshLobby();
+  }
+);
+
 watch(
   () => store.pingAt,
   () => {
@@ -1026,9 +1054,7 @@ watch(
     const action = store.lastPingAction;
     if (action === 'Op.ClearTeamMembers') {
       /* A kvízmester mindenkit kiléptetett: a helyi csapat-emlék is törlődik, a játékos újra csapatot választ. */
-      localTeamId.value = null;
-      if (teamKey.value) localStorage.removeItem(teamKey.value);
-      joinError.value = '';
+      forgetLocalTeam();
       return;
     }
     if (action === 'Op.StartExtraQuestion' || action === 'Op.StartExtra') {
