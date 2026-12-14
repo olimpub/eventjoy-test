@@ -219,18 +219,65 @@
       </button>
     </div>
 
-    <div class="op-qm__score">
-      <button type="button" class="is-plus" @click="openAdjust('plus')">+ Pont</button>
-      <button type="button" class="is-minus" @click="openAdjust('minus')">− Pont</button>
+    <div class="op-qm__score" :class="{ 'is-solo': rulesActive }">
+      <button
+        type="button"
+        class="is-adjust"
+        aria-label="Pont hozzáadása vagy elvétele"
+        @click="openAdjust"
+      >
+        ± Pont
+      </button>
+      <button
+        v-if="!rulesActive"
+        type="button"
+        class="is-rules"
+        :disabled="rulesBlocked || liveBusy"
+        :title="rulesBlocked ? 'Kérdés közben nem vetíthető' : 'A játékszabály kivetítése a nagy képernyőre'"
+        :aria-label="rulesBlocked ? 'Játékszabály (kérdés közben nem vetíthető)' : 'Játékszabály kivetítése'"
+        @click="openGameRules"
+      >
+        <q-icon name="sym_r_menu_book" size="22px" aria-hidden="true" />
+        Játékszabály
+      </button>
+    </div>
+    <div v-if="rulesActive" class="op-qm__rulesbar" role="group" aria-label="Játékszabály vetítése">
+      <button
+        type="button"
+        class="op-qm__rulesbar-step"
+        aria-label="Előző oldal"
+        :disabled="rulesStep <= 0"
+        @click="emit('gameRules', 'prev', phase)"
+      >
+        ‹ Előző
+      </button>
+      <p class="op-qm__rulesbar-count" aria-live="polite">{{ rulesStep + 1 }} / {{ rulesCount }}</p>
+      <button
+        type="button"
+        class="op-qm__rulesbar-step"
+        aria-label="Következő oldal"
+        :disabled="rulesStep >= rulesCount - 1"
+        @click="emit('gameRules', 'next', phase)"
+      >
+        Következő ›
+      </button>
+      <button
+        type="button"
+        class="op-qm__rulesbar-close"
+        aria-label="Játékszabály bezárása, a kivetítő visszaáll"
+        @click="emit('gameRules', 'close', phase)"
+      >
+        Bezárás
+      </button>
     </div>
     <button v-if="!tipper" type="button" class="op-qm__sample" @click="incomingTip">Minta: tipp érkezett</button>
 
     <p v-if="jumped" class="op-qm__jump">Következő kérdés. A szerkesztőben ez a minta vége.</p>
     <p v-else-if="face === 'game'" class="op-qm__note">
-      Párbaj: 5 kérdés, kérdésenként 10 mp. Csak a leggyorsabb helyes válasz kap +10 pontot. Nem várunk minden telefonra.
+      Párbaj: 5 kérdés, kérdésenként 10 mp. Az első három leggyorsabb helyes válasz kap pontot: 20 / 10 / 5. Nem várunk minden telefonra.
     </p>
     <p v-else class="op-qm__note">
-      A + és a − a csapatot küldi a szervernek, a pontot ő írja a játékmenet alapján.
+      A ± Pont a csapatot küldi a szervernek, a pontot ő írja a játékmenet alapján.
       Tippnél az óra helyén látszik, ki tippelt.
     </p>
     <AppConfirmDialog
@@ -256,13 +303,42 @@
           @cast="emit('castResults', $event)"
         />
       </div>
-      <div v-if="adjust" class="op-qm__sheet">
+      <div
+        v-if="adjust"
+        class="op-qm__sheet"
+        :class="adjust === 'minus' ? 'is-minus' : 'is-plus'"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pont hozzáadása vagy elvétele"
+      >
         <button type="button" class="op-qm__back" aria-label="Vissza" @click="adjust = null">
           <q-icon name="sym_r_arrow_back" size="18px" />
           Vissza
         </button>
-        <p>{{ adjust === 'plus' ? 'Pluszpont' : 'Büntetőpont' }}</p>
-        <span>Válaszd ki a pontot, majd koppints a csapatra: azonnal elküldi. Ugyanarra a csapatra többször is lehet.</span>
+        <p>± Pont</p>
+        <span>Válaszd ki az irányt és a pontot, majd koppints a csapatra: azonnal elküldi. A lap nyitva marad, így több csapatnak is adhatsz vagy vehetsz pontot.</span>
+        <div class="op-qm__dir" role="radiogroup" aria-label="Irány">
+          <button
+            type="button"
+            role="radio"
+            class="is-plus"
+            :aria-checked="adjust === 'plus'"
+            :class="{ 'is-on': adjust === 'plus' }"
+            @click="adjust = 'plus'"
+          >
+            + Hozzáad
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="is-minus"
+            :aria-checked="adjust === 'minus'"
+            :class="{ 'is-on': adjust === 'minus' }"
+            @click="adjust = 'minus'"
+          >
+            − Elvesz
+          </button>
+        </div>
         <div class="op-qm__amounts" role="radiogroup" aria-label="Pont">
           <button
             v-for="value in ADJUST_AMOUNTS"
@@ -282,14 +358,18 @@
           v-for="team in teamList"
           :key="team.key"
           type="button"
+          class="op-qm__team"
           :disabled="sending"
-          :style="{ background: team.color, color: team.ink }"
+          :aria-label="`${team.name}: ${adjust === 'minus' ? '−' : '+'}${adjustPoints} pont`"
           @click="sendAdjust(team)"
         >
-          <span>{{ team.name }}</span>
+          <span class="op-qm__team-name">
+            <i class="op-qm__team-dot" :style="{ background: team.color }" aria-hidden="true" />
+            {{ team.name }}
+          </span>
           <small class="op-qm__adj-count">{{ adjustCountLabel(team.id) }}</small>
         </button>
-        <button type="button" class="is-cancel" :disabled="sending" @click="adjust = null">Kész</button>
+        <button type="button" class="is-cancel op-qm__done" :disabled="sending" @click="adjust = null">Kész</button>
       </div>
     </Teleport>
     </div>
@@ -334,6 +414,8 @@ const emit = defineEmits<{
   castResults: [mode: 'standings' | 'finale'];
   clock: [payload: { phase: Phase; totalMs: number; leftMs: number; endsAt: number; hold: boolean; tipName?: string; tipTeam?: string; outTeamIds?: number[] }];
   revealAnswer: [];
+  /** Játékszabály vetítése: megnyitás, lapozás, bezárás (visszaállítás) vagy elengedés (másik vetítés indult). */
+  gameRules: [action: 'open' | 'prev' | 'next' | 'close' | 'dismiss', phase: Phase];
 }>();
 
 const props = withDefaults(
@@ -367,6 +449,11 @@ const props = withDefaults(
     resultRows?: { name: string; points: number; previous?: number }[];
     resultLoading?: boolean;
     resultPrecise?: boolean;
+    /** A Játékszabály épp ki van vetítve (a szülő állapota): a vezérlősáv látszik. */
+    rulesActive?: boolean;
+    /** A vetített szabályoldal indexe (0-tól) és az oldalak száma. */
+    rulesStep?: number;
+    rulesCount?: number;
   }>(),
   {
     topic: '',
@@ -391,6 +478,9 @@ const props = withDefaults(
     resultRows: () => [],
     resultLoading: false,
     resultPrecise: false,
+    rulesActive: false,
+    rulesStep: 0,
+    rulesCount: 0,
   }
 );
 
@@ -1227,10 +1317,27 @@ async function jump() {
   emit('advance');
 }
 
-function openAdjust(direction: 'plus' | 'minus') {
-  adjust.value = direction;
+/** Egységes ± pont lap: alap irány a plusz, az irányt a lapon lehet váltani; az `adjust` nyitott = irány. */
+function openAdjust() {
+  adjust.value = 'plus';
   adjustPoints.value = 1;
 }
+
+/* Játékszabály a kivetítőn: futó kérdés (felolvasás / válaszidő) alatt nem vetíthető, mert a kérdés eltűnne a TV-ről.
+   A cast és a visszaállítás a szülőben (OpQuizmasterHome) van, ahol a vetítések állapota ismert. */
+const rulesBlocked = computed(() => phase.value === 'read' || phase.value === 'play');
+
+function openGameRules() {
+  if (rulesBlocked.value || liveBusy.value) return;
+  /* Szüneteltetett kérdésnél a visszaállításhoz a szülő a legfrissebb óraállapotot kapja (mozaiknál a szülő ilyenkor castol, ezért ott nem). */
+  if (phase.value === 'paused' && props.extraGameId !== 'EG2') emitClock();
+  emit('gameRules', 'open', phase.value);
+}
+
+/* Ha a kvízmester közben új kérdést / órát indít, a TV már mást mutat: a vezérlősáv záródik, visszaállítás nélkül. */
+watch(phase, (next) => {
+  if (props.rulesActive && (next === 'read' || next === 'play')) emit('gameRules', 'dismiss', next);
+});
 
 function applyBuzzTip(name: string, teamName: string, teamId: number | null) {
   if (props.extraGameId !== 'EG2') return;
@@ -2332,7 +2439,7 @@ onUnmounted(() => {
   top: calc(12px + env(safe-area-inset-top, 0px));
   left: 12px;
   z-index: 2;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 14px;
   border: 0;
   border-radius: 10px;
@@ -2359,14 +2466,82 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.op-qm__score .is-plus {
-  background: #4ade80;
-  color: #052e16;
+.op-qm__score.is-solo {
+  grid-template-columns: 1fr;
 }
 
-.op-qm__score .is-minus {
-  background: #ff4d6d;
-  color: #2a0610;
+.op-qm__score button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 64px;
+}
+
+.op-qm__score .is-adjust {
+  background: #f5b942;
+  color: #2a1c04;
+}
+
+.op-qm__score .is-rules {
+  background: rgba(192, 132, 252, 0.28);
+  color: #f5d0fe;
+  font-size: 16px;
+}
+
+.op-qm__score button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.op-qm__rulesbar {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  border-radius: 18px;
+  background: rgba(192, 132, 252, 0.16);
+}
+
+.op-qm__rulesbar-count {
+  margin: 0;
+  min-width: 64px;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #f5d0fe;
+}
+
+.op-qm__rulesbar-step,
+.op-qm__rulesbar-close {
+  min-height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.op-qm__rulesbar-step {
+  background: #c084fc;
+  color: #1c0730;
+}
+
+.op-qm__rulesbar-close {
+  grid-column: 1 / -1;
+  background: rgba(255, 248, 242, 0.14);
+  color: #fff8f2;
+}
+
+.op-qm__rulesbar-step:disabled {
+  cursor: default;
+  opacity: 0.35;
 }
 
 .op-qm__sample {
@@ -2427,7 +2602,7 @@ onUnmounted(() => {
 .op-qm__sheet .op-qm__back {
   justify-content: flex-start;
   gap: 6px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 14px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.14);
@@ -2459,9 +2634,89 @@ onUnmounted(() => {
 }
 
 .op-qm__sheet .op-qm__amounts button.is-on {
-  background: #f5b942;
-  color: #2a1c04;
-  box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.45);
+  background: #4ade80;
+  color: #052e16;
+  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.45);
+}
+
+.op-qm__sheet.is-minus .op-qm__amounts button.is-on {
+  background: #fb7185;
+  color: #2a0610;
+  box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.45);
+}
+
+/* Irány: kétgombos szegmens-kapcsoló (+ Hozzáad / − Elvesz). */
+.op-qm__dir {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.op-qm__sheet .op-qm__dir button {
+  justify-content: center;
+  min-height: 52px;
+  border-radius: 14px;
+  background: transparent;
+  color: rgba(255, 248, 242, 0.75);
+  font-size: 18px;
+}
+
+.op-qm__sheet .op-qm__dir button.is-plus.is-on {
+  background: #4ade80;
+  color: #052e16;
+}
+
+.op-qm__sheet .op-qm__dir button.is-minus.is-on {
+  background: #fb7185;
+  color: #2a0610;
+}
+
+/* Csapatsor: az irány színe adja a hangulatot (plusz zöld, mínusz rózsaszín-piros), a csapat színe a pötty. */
+.op-qm__sheet .op-qm__team {
+  border: 2px solid rgba(74, 222, 128, 0.55);
+  background: rgba(74, 222, 128, 0.14);
+  color: #dcfce7;
+}
+
+.op-qm__sheet.is-minus .op-qm__team {
+  border-color: rgba(251, 113, 133, 0.6);
+  background: rgba(251, 113, 133, 0.16);
+  color: #ffe4e6;
+}
+
+.op-qm__team-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.op-qm__team-dot {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.op-qm__sheet .op-qm__team .op-qm__adj-count {
+  color: #4ade80;
+}
+
+.op-qm__sheet.is-minus .op-qm__team .op-qm__adj-count {
+  color: #fb7185;
+}
+
+.op-qm__sheet .op-qm__done {
+  position: sticky;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  z-index: 1;
+  background: #fff8f2;
+  color: #14081c;
+  box-shadow: 0 -10px 24px rgba(20, 8, 28, 0.85);
 }
 
 .op-qm__sheet button:disabled {

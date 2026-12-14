@@ -38,6 +38,10 @@
     @cast-results="onCastResults"
     @reveal-answer="onRevealAnswer(openItem)"
     @clock="onClock(openItem, $event)"
+    :rules-active="Boolean(rulesState)"
+    :rules-step="rulesState?.step ?? 0"
+    :rules-count="rulesState?.count ?? OP_RULES_STEP_COUNT"
+    @game-rules="(action, phase) => onGameRules(openItem, action, phase)"
     @close="emit('close')"
   />
   <div v-else class="op-qh" :class="area === 'game' ? 'is-game' : 'is-quiz'">
@@ -318,6 +322,12 @@ import {
   type OpPlayerFace,
 } from '../opDisplayChannel';
 import { resolveOpMediaUrl } from '../opMediaCache';
+import {
+  buildOpRulesSections,
+  inferOpExtraGameId,
+  OP_RULES_STEP_COUNT,
+  type OpRulesContext,
+} from '../opRulesContent';
 import { buildQmCatalog, type QmCatalogItem } from '../qmCatalog';
 import { useOpLeaderboards, type OpStandingsSource } from '../useOpLeaderboards';
 import { useOpLiveResync } from '../useOpLiveResync';
@@ -1142,8 +1152,29 @@ function back() {
 
 let nonce = 0;
 
+/** A kivetítőre utoljára küldött vetítés újraküldhető változata (a Játékszabály bezárásakor ezt állítjuk vissza). */
+interface LastProjection {
+  face: string;
+  run: () => void;
+}
+let lastProjection: LastProjection | null = null;
+
+/** A kivetítőn épp a Játékszabály látszik (a QM vezérlősáv ebből él); `null` = nincs kint. */
+const rulesState = ref<{
+  step: number;
+  count: number;
+  phase: string;
+  prevFace: OpDisplayCommand['face'] | '';
+  projection: LastProjection | null;
+} | null>(null);
+
 function publish(partial: Partial<OpDisplayCommand>) {
   nonce += 1;
+  if (partial.face !== 'rules') {
+    /* Bármilyen más vetítés felülírja a szabályt a TV-n: a vezérlősáv záródik, a vetítés újraküldhető marad. */
+    rulesState.value = null;
+    lastProjection = { face: partial.face || '', run: () => publish(partial) };
+  }
   if (partial.face) lastFace.value = partial.face;
   const command: OpDisplayCommand = {
     ...emptyOpDisplayCommand(),
@@ -1398,6 +1429,8 @@ function leaveRound() {
 function projectTopics() {
   const kind = area.value === 'game' ? 'game' : 'quiz';
   const topics = openTopics(kind);
+  rulesState.value = null;
+  lastProjection = { face: 'topics', run: projectTopics };
   if (props.eventId) {
     void showOpScreen(props.eventId, 'Op.ShowTopics', {
       Kind: kind,
@@ -1416,6 +1449,8 @@ function projectTopics() {
 function projectDraw() {
   const kind = area.value === 'game' ? 'game' : 'quiz';
   const topics = openTopics(kind);
+  rulesState.value = null;
+  lastProjection = { face: 'draw', run: projectDraw };
   if (props.eventId) {
     void showOpScreen(props.eventId, 'Op.ShowDraw', {
       Kind: kind,
@@ -1691,6 +1726,8 @@ onUnmounted(stopStandingsClock);
 
 function projectLobby(row: CatalogItem) {
   lastClock = null;
+  rulesState.value = null;
+  lastProjection = { face: 'lobby', run: () => projectLobby(row) };
   if (!props.eventId) return;
   const eventId = props.eventId;
   const teams = lobbyTeamsCast();
@@ -1993,6 +2030,112 @@ function onRevealAnswer(row: CatalogItem | null) {
   projectQuestion(row, lastClock, { showCorrect: true });
   $q.notify({ type: 'positive', message: 'Helyes válasz kint a kijelzőn.', position: 'top', timeout: 1600 });
 }
+
+/** A Játékszabály szövegének élő adatai: forduló típus / név, kérdésszám és időlimit (csak ha ismert, mintaadatból nem). */
+function rulesContextFor(row: CatalogItem): OpRulesContext {
+  const live = fromLive.value;
+  const code = row.roundTypeCode || '';
+  const hasQuestion = live && currentStageQuestion(row) != null;
+  const timeSec = hasQuestion ? stageTimeSec(row) : 0;
+  return {
+    roundTypeCode: code,
+    extraGameId: inferOpExtraGameId(code, row.title),
+    roundName: row.title,
+    questionCount: live && row.total != null && row.total > 0 ? row.total : null,
+    timeSec: timeSec > 0 ? timeSec : null,
+  };
+}
+
+function castRules(row: CatalogItem, step: number, count: number) {
+  const content = buildOpRulesSections(rulesContextFor(row));
+  publish({
+    face: 'rules',
+    kind: row.kind,
+    title: content.title,
+    rulesTitle: content.title,
+    rulesSubtitle: content.subtitle,
+    rulesSections: content.sections,
+    rulesStep: step,
+    rulesStepCount: count,
+    sample: !fromLive.value,
+  });
+}
+
+function openGameRules(row: CatalogItem, phase: string) {
+  const count = OP_RULES_STEP_COUNT;
+  rulesState.value = {
+    step: 0,
+    count,
+    phase,
+    prevFace: lastFace.value,
+    projection: lastProjection,
+  };
+  lastFace.value = 'rules';
+  castRules(row, 0, count);
+}
+
+function stepGameRules(row: CatalogItem, delta: -1 | 1) {
+  const state = rulesState.value;
+  if (!state) return;
+  const next = Math.min(state.count - 1, Math.max(0, state.step + delta));
+  if (next === state.step) return;
+  state.step = next;
+  castRules(row, next, state.count);
+}
+
+/** Bezárás: a kivetítő visszaáll a szabály előtti vetítésre (az utolsó ismert vetítés újraküldésével). */
+function closeGameRules(row: CatalogItem) {
+  const state = rulesState.value;
+  if (!state) return;
+  rulesState.value = null;
+  lastFace.value = state.prevFace;
+  if (!props.eventId || !fromLive.value) return;
+  if (state.phase === 'paused') {
+    /* Szüneteltetett kérdés: a TV a (szünetelő) kérdést mutatta, az óraállás a legutóbbi órajelből jön. */
+    projectQuestion(row);
+    return;
+  }
+  if (state.phase === 'done' && state.projection?.face !== 'question') {
+    /* Lejárt kérdés: a TV a kérdést mutatta a megoldás nélkül (azt szerver oldali ping vetítette). */
+    projectQuestion(row, {
+      phase: 'done',
+      totalMs: lastClock?.totalMs || Math.max(0, stageTimeSec(row)) * 1000,
+      leftMs: 0,
+      endsAt: 0,
+      hold: false,
+    });
+    return;
+  }
+  if (state.projection) {
+    state.projection.run();
+    return;
+  }
+  projectLobby(row);
+}
+
+function onGameRules(
+  row: CatalogItem | null,
+  action: 'open' | 'prev' | 'next' | 'close' | 'dismiss',
+  phase: string
+) {
+  if (!row) return;
+  if (action === 'open') openGameRules(row, phase);
+  else if (action === 'prev') stepGameRules(row, -1);
+  else if (action === 'next') stepGameRules(row, 1);
+  else if (action === 'close') closeGameRules(row);
+  else {
+    /* Másik vetítés indult (kérdés / óra): a TV már nem a szabályt mutatja, nincs mit visszaállítani. */
+    if (rulesState.value && lastFace.value === 'rules') lastFace.value = rulesState.value.prevFace;
+    rulesState.value = null;
+  }
+}
+
+watch(
+  () => openItem.value?.id ?? '',
+  () => {
+    rulesState.value = null;
+  }
+);
 
 async function onFinish(_row: CatalogItem | null) {
   openItem.value = null;

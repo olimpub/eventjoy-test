@@ -102,13 +102,13 @@ export const OP_ROUND_SCORING: Record<OpRoundTypeCode, OpRoundScoringInfo> = {
     note: 'Csak az a csapat számít résztvevőnek, amelyik legalább 1 választ beküldött. A többi csapat 0 F pontot kap, és a legutolsó helyezést.',
   },
   manual_display: {
-    summary: 'Nincs automatikus pontozás, te adod a pontokat a + Pont / − Pont gombbal.',
+    summary: 'Nincs automatikus pontozás, te adod a pontokat a ± Pont gombbal.',
     rows: [
       { label: 'Nyers pont', text: 'Nincs' },
       { label: 'F pont', text: 'Nincs, nem zárul helyezéssel' },
       { label: 'Mozaik', text: 'Helyes tipp: +10, kiesés: nem jár pont' },
       { label: 'Karaoke', text: 'Karaoke pro: +20' },
-      { label: 'Kézi', text: '+ Pont / − Pont: a választott érték (1, 2, 5, 10 vagy 20). Csalás: −10' },
+      { label: 'Kézi', text: '± Pont (Hozzáad / Elvesz): a választott érték (1, 2, 5, 10 vagy 20). Csalás: −10' },
     ],
     note: 'A pontok a kvíz F pontjaihoz adódnak hozzá, a főtáblán látszanak.',
   },

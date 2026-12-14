@@ -1,4 +1,13 @@
-export type OpDisplayFace = 'join' | 'topics' | 'draw' | 'lobby' | 'question' | 'results';
+export type OpDisplayFace = 'join' | 'topics' | 'draw' | 'lobby' | 'question' | 'results' | 'rules';
+
+/** A `rules` (Játékszabály) kivetítő egy oldala; megfelel az `OpDisplayRules` komponens szekciójának. */
+export interface OpDisplayRulesSection {
+  heading: string;
+  /** Material Symbols név (`sym_r_...`). */
+  icon?: string;
+  lines: string[];
+  note?: string;
+}
 
 export type OpDisplayClockPhase = '' | 'ready' | 'read' | 'play' | 'paused' | 'done';
 
@@ -71,6 +80,12 @@ export interface OpDisplayCommand {
   tipName: string;
   tipTeam: string;
   mosaicOutTeamIds: number[];
+  /** `rules` face: cím (a cast `Title` mezője), alcím, oldalak, aktuális oldal (0-tól) és oldalszám. */
+  rulesTitle: string;
+  rulesSubtitle: string;
+  rulesSections: OpDisplayRulesSection[];
+  rulesStep: number;
+  rulesStepCount: number;
 }
 
 export function emptyOpDisplayCommand(): OpDisplayCommand {
@@ -116,6 +131,11 @@ export function emptyOpDisplayCommand(): OpDisplayCommand {
     tipName: '',
     tipTeam: '',
     mosaicOutTeamIds: [],
+    rulesTitle: '',
+    rulesSubtitle: '',
+    rulesSections: [],
+    rulesStep: 0,
+    rulesStepCount: 0,
   };
 }
 
@@ -137,6 +157,7 @@ function asCommand(value: Partial<OpDisplayCommand> | null | undefined): OpDispl
     corrects: value.corrects || [],
     teams: value.teams || [],
     mosaicOutTeamIds: value.mosaicOutTeamIds || [],
+    rulesSections: value.rulesSections || [],
     board: String(value.board || ''),
     roundId: value.roundId ?? null,
     extraGameId: String(value.extraGameId || '').trim().toUpperCase(),
@@ -266,6 +287,24 @@ function castTeams(raw: unknown): OpDisplayLobbyTeam[] {
     .filter((row): row is OpDisplayLobbyTeam => Boolean(row));
 }
 
+function castRulesSections(raw: unknown): OpDisplayRulesSection[] {
+  const list = Array.isArray(raw) ? raw : [];
+  return list
+    .map((item): OpDisplayRulesSection | null => {
+      const row = asRecord(item);
+      if (!row) return null;
+      const heading = String(row.Heading ?? row.heading ?? '').trim();
+      const lines = castStrings(row.Lines ?? row.lines)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const icon = String(row.Icon ?? row.icon ?? '').trim();
+      const note = String(row.Note ?? row.note ?? '').trim();
+      if (!heading && !lines.length && !note) return null;
+      return { heading, lines, ...(icon ? { icon } : {}), ...(note ? { note } : {}) };
+    })
+    .filter((row): row is OpDisplayRulesSection => Boolean(row));
+}
+
 function castCount(raw: unknown): number | null {
   if (raw == null || raw === '') return null;
   const n = Number(raw);
@@ -329,13 +368,27 @@ export function commandToCastPayload(command: OpDisplayCommand): Record<string, 
     Corrects: command.corrects,
     CorrectText: command.correctText,
     Nonce: command.nonce,
+    ...(command.face === 'rules'
+      ? {
+          Title: command.rulesTitle || command.title,
+          Subtitle: command.rulesSubtitle,
+          Sections: command.rulesSections.map((section) => ({
+            Heading: section.heading,
+            Lines: section.lines,
+            Icon: section.icon || undefined,
+            Note: section.note || undefined,
+          })),
+          Step: command.rulesStep,
+          StepCount: command.rulesStepCount || command.rulesSections.length,
+        }
+      : {}),
   };
 }
 
 export function commandFromCast(raw: unknown): OpDisplayCommand | null {
   const src = flattenCast(raw);
   const face = String(src.Face ?? src.face ?? '').trim().toLowerCase();
-  if (!['join', 'topics', 'draw', 'lobby', 'question', 'results'].includes(face)) return null;
+  if (!['join', 'topics', 'draw', 'lobby', 'question', 'results', 'rules'].includes(face)) return null;
   const kind = String(src.Kind ?? src.kind ?? '').trim().toLowerCase() === 'game' ? 'game' : 'quiz';
   const board = String(src.Board ?? src.board ?? '').trim().toLowerCase();
   const extraGameId = String(src.ExtraGameId ?? src.extraGameId ?? src.ExtraGameID ?? '')
@@ -398,6 +451,11 @@ export function commandFromCast(raw: unknown): OpDisplayCommand | null {
       (value) => value === true || value === 1 || value === '1' || String(value).toLowerCase() === 'true'
     ),
     correctText: String(src.CorrectText ?? src.correctText ?? ''),
+    rulesTitle: face === 'rules' ? String(src.Title ?? src.title ?? '') : '',
+    rulesSubtitle: String(src.Subtitle ?? src.subtitle ?? ''),
+    rulesSections: castRulesSections(src.Sections ?? src.sections),
+    rulesStep: Math.max(0, Math.floor(Number(src.Step ?? src.step) || 0)),
+    rulesStepCount: Math.max(0, Math.floor(Number(src.StepCount ?? src.stepCount) || 0)),
     nonce: Number(src.Nonce ?? src.nonce) || 0,
   });
 }

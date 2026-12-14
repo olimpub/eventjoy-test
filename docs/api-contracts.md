@@ -23,7 +23,7 @@ Közös boríték, amit a kliens olvas (`src/utils/apiPayload.ts`):
 
 ## 1. REST API Endpoints
 
-84 route. Az `/event/change`, az `/op/game/change` és az `/ap/session/change` egy-egy route, az akciók a body `Action` mezőjében vannak.
+85 route. Az `/event/change`, az `/op/game/change` és az `/ap/session/change` egy-egy route, az akciók a body `Action` mezőjében vannak.
 
 ### Auth
 
@@ -696,7 +696,77 @@ Header: `X-Pta-Display-Token`, ha a TV tokennel nézi. A válasz a PTA datasheet
 
 #### `GET /api/op/master`
 
-`OpKabalas` (csak `ActiveFlg = 1`) és a témakör / extra játék katalógus. Kabala sor: `id` / `ID`, `Name`, `Assets[]` (`Slot`: `profile` | `full`, `BlobUrl`, `Kind`).
+`OpKabalas` (csak `ActiveFlg = 1`) és `OpTopics` katalógus (SQL: `[OP].[spGetMasterData]`).
+
+- **Auth:** `Authorization: Bearer <jwt>` (normál vagy OlimPub device-join JWT).
+- **Státuszkódok:** `200 OK`, `401 Unauthorized`, `500 Internal Server Error`.
+- **Kabala `ManifestKey`:** `OP.tblKabala.ManifestKey VARCHAR(64) NULL` (migráció: `SQL/Scripts/op-kabala-manifestkey.sql`), a CDN `manifest.json` `mascots[].id` kulcsára mutat (pl. `"01_Zodrobi"`, `"07_Panda"`). A 25 kabala `Name -> ManifestKey` leképezés **nincs automatikusan seedelve** a migrációban — a mezőt sysadmin tölti ki; kitöltés előtt `null`.
+
+Response (`200 OK`):
+
+```json
+{
+  "OpKabalas": [
+    {
+      "id": 1,
+      "Name": "Ződrobi",
+      "ActiveFlg": true,
+      "ManifestKey": "01_Zodrobi",
+      "Assets": [
+        {
+          "id": 10,
+          "Slot": "profile",
+          "Kind": "image",
+          "BlobUrl": "https://eventjoyteststorage.blob.core.windows.net/op-media/kabala/profile/abc12345.webp",
+          "Mime": "image/webp",
+          "SizeInBytes": 12345
+        }
+      ]
+    }
+  ],
+  "OpTopics": [
+    {
+      "id": 1,
+      "Name": "Zene",
+      "ActiveFlg": true
+    }
+  ]
+}
+```
+
+Kabala sor mezői: `id` (`number`), `Name` (`string`), `ActiveFlg` (`boolean`), `ManifestKey` (`string | null`), `Assets[]` (`Slot`: `profile` | `full`, `Kind`: `image` | `animation`, `BlobUrl`, `Mime`, `SizeInBytes`).
+
+#### `GET /api/op/mascots/config`
+
+OlimPub kabala animáció CDN konfiguráció (`FE_BE_INTEGRACIOS_SPECIFIKACIO.md` §4.1–4.3, §7.5). A kliens ebből szerzi be a `manifest.json` és a klip-URL-ek alapcímét újrabuildelés nélkül.
+
+- **Auth:** `Authorization: Bearer <jwt>` (ugyanaz a JWT minta, mint a többi játékos `/op/` végponton; normál és device-join JWT is érvényes).
+- **App setting kulcsok (`EventJoy.Api` / Azure Functions):**
+  - `MascotCdnBaseUrl` *(kötelező a `200 OK` válaszhoz)* — a `kabalak` konténer nyilvános alap URL-je (a backend levágja az esetleges záró `/`-t; pl. teszt: `https://eventjoyteststorage.blob.core.windows.net/kabalak`, apptest: `https://eventjoyappteststorage.blob.core.windows.net/kabalak`).
+  - `MascotDefaultId` *(opcionális, alapértelmezett: `"01_Zodrobi"`)* — alapértelmezett `ManifestKey` kulcs.
+- **Státuszkódok:**
+  - `200 OK`:
+    ```json
+    {
+      "baseUrl": "https://eventjoyappteststorage.blob.core.windows.net/kabalak",
+      "manifestUrl": "https://eventjoyappteststorage.blob.core.windows.net/kabalak/manifest.json",
+      "defaultManifestKey": "01_Zodrobi"
+    }
+    ```
+  - `401 Unauthorized`:
+    ```json
+    {
+      "ReturnValue": -1,
+      "ReturnDescription": "Érvénytelen vagy lejárt bejelentkezési token!"
+    }
+    ```
+  - `503 Service Unavailable` *(ha a `MascotCdnBaseUrl` app setting nincs beállítva vagy üres; a kliens visszaesik a statikus OP kabala képekre)*:
+    ```json
+    {
+      "ReturnValue": -1,
+      "ReturnDescription": "A kabala CDN nincs konfigurálva (MascotCdnBaseUrl hiányzik)."
+    }
+    ```
 
 #### `GET /api/op/event/{eventId}`
 
@@ -1135,6 +1205,7 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
 | `topics` | `Face`, `Screen`, `StateVersion`, `Kind`, `Topics[]` (`RoundID`, `Title`/`Name`), opcionálisan `Title`, `Nonce` |
 | `draw` | `Face`, `Screen`, `StateVersion`, `Kind`, `Topics[]`, `WinnerRoundID`, `WinnerTitle`, opcionálisan `Title`, `Nonce` |
 | `interlude` | `Face`, `Screen`, `StateVersion`, `EventQuestionID`, `QuestionID`, `RoundID`, `SortIndex`, `QuestionNo`, `RoundQuestionCount`, `TopicName`, `TypeCode`, `TypeLabel`, `CorrectAnswerText`, `ShowCorrect`, `Now` (`SubmittedTotal`, `CorrectTotal`, `CorrectPct`, `FastestElapsedSec`, `FastestNickname`, `FastestTeamName`, `Fastest`, `Reactions: { Heart, Laugh, Fire, Sad, Poop }`, `ReactHeart..ReactPoop`), `AllTime` (ugyanaz a tükörséma), `AnsweredCount`, `CorrectCount`, `CorrectPct`, `RosterCount`, `FastestNickname`, `FastestTeamName`, `FastestElapsedMs`, `FastestElapsedSec`, `Fastest`, `GlobalCorrectPct`, `Global`, `NextEventQuestionID`, `NextTypeCode`, `NextTypeLabel`, `Next`, `Reactions[]`, `TopReaction`, `ComputedAtUtc` |
+| `rules` | `Face`, `Screen`, `StateVersion`, `Title`, `Subtitle`, `Sections[]` (`Heading`, `Lines[]` string sorok, opcionális `Icon`), `Step`, `StepCount`, `Nonce` — a szöveges játékszabály / pontozás / fordulómenet tartalmat a QM kliens állítja össze és `Op.CastDisplay` `Payload`-ként küldi; a szerver nem validálja a mezőket, a teljes objektum mentésre és SignalR-ba kerül. |
 | `join` / `idle` | `Face`, `Screen`, `StateVersion`, opcionálisan `Title`, `Nonce` |
 
 **`Op.SubmitAnswer` szerveroldali szabályok és válasz-séma:**
@@ -2564,7 +2635,7 @@ Verziók és `Items`.
 
 #### `GET /api/sysadmin/olimpub/kabalas`
 
-Minden kabala, az inaktív is. `Assets[]`: `Slot` `profile` | `full`, `Kind` `image` | `animation`, `BlobUrl`, `ActiveFlg`.
+Minden kabala, az inaktív is (`[OP].[spAdminListKabala]`). Sor mezők: `id`, `Name`, `ActiveFlg`, `TeamCount`, `ManifestKey` (`string | null`, a CDN manifest kulcsa — sysadmin tölti ki, nincs automatikus seed), `Assets[]` (`Slot` `profile` | `full`, `Kind` `image` | `animation`, `BlobUrl`, `Mime`, `SizeInBytes`).
 
 #### `GET /api/sysadmin/olimpub/kabalas/upload-url`
 

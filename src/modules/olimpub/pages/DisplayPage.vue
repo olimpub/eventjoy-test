@@ -82,6 +82,15 @@
       :tip-team="command.tipTeam"
     />
 
+    <OpDisplayRules
+      v-else-if="command.face === 'rules'"
+      :title="command.rulesTitle || command.title || 'Játékszabály'"
+      :subtitle="command.rulesSubtitle"
+      :sections="command.rulesSections"
+      :step="command.rulesStep"
+      :step-count="command.rulesStepCount || undefined"
+    />
+
     <OpResultsBoard
       v-else-if="command.face === 'results' && (command.revealMode === 'auto' || command.revealMode === 'finale')"
       :key="`res-${command.revealMode}-${command.revealStartedAt}-${command.nonce}`"
@@ -212,6 +221,7 @@ import {
 import { useAuthStore } from 'src/stores/auth';
 import { useOlimpubStore } from 'src/stores/olimpub';
 import OpDisplayQuestion from '../components/OpDisplayQuestion.vue';
+import OpDisplayRules from '../components/OpDisplayRules.vue';
 import OpJoinSplash from '../components/OpJoinSplash.vue';
 import OpResultsBoard from '../components/OpResultsBoard.vue';
 import OpWaitingRoom from '../components/OpWaitingRoom.vue';
@@ -293,6 +303,7 @@ const kicker = computed(() => {
     return `${current.kind === 'game' ? 'Játék' : 'Kvíz'} · még nem kezdett körök`;
   }
   if (current.face === 'draw') return 'Sorsolás';
+  if (current.face === 'rules') return 'Játékszabály';
   return current.title;
 });
 
@@ -582,6 +593,8 @@ function isThinCast(next: OpDisplayCommand | null) {
   if (next.face === 'question') return !next.prompt;
   if (next.face === 'draw' || next.face === 'topics') return !next.topics.length;
   if (next.face === 'lobby') return !next.teams.length;
+  /* A rules face tartalma (Sections) a mentett Castban van; üres pingnél a GET hozza. */
+  if (next.face === 'rules') return !next.rulesSections.length;
   /* A CastDisplay ping results-nál is csak Face/Screen: a sorok, a reveal mód és a nonce a mentett Castban vannak. */
   if (next.face === 'results') return !next.rows.length;
   return false;
