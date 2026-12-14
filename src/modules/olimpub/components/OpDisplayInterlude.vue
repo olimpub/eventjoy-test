@@ -25,7 +25,17 @@
           </div>
         </article>
 
-        <article class="op-interlude__card is-fast" role="listitem">
+        <article
+          class="op-interlude__card is-fast"
+          :class="{ 'is-record': fastestRecordBroken }"
+          role="listitem"
+        >
+          <div v-if="fastestRecordBroken" class="op-interlude__record-fx" aria-hidden="true">
+            <i v-for="n in 18" :key="n" :style="{ '--i': n }" />
+          </div>
+          <p v-if="fastestRecordBroken" class="op-interlude__record-badge">
+            <span aria-hidden="true">⚡</span> Új rekord!
+          </p>
           <p class="op-interlude__label">Leggyorsabb helyes</p>
           <div class="op-interlude__dual">
             <div class="op-interlude__row is-stack">
@@ -110,6 +120,7 @@ const props = withDefaults(
     nextTypeLabel?: string;
     showCorrect?: boolean;
     correctAnswerText?: string;
+    fastestRecordBroken?: boolean;
   }>(),
   {
     topic: '',
@@ -120,6 +131,7 @@ const props = withDefaults(
     nextTypeLabel: '',
     showCorrect: false,
     correctAnswerText: '',
+    fastestRecordBroken: false,
   }
 );
 
@@ -290,8 +302,108 @@ function fastestLine(block: OpInterludeStatsBlock): string {
   color: var(--op-gold, #f5b942);
 }
 
+.op-interlude__card.is-fast {
+  position: relative;
+  overflow: hidden;
+}
+
 .op-interlude__card.is-fast b {
   color: #a5f3fc;
+}
+
+.op-interlude__card.is-fast.is-record {
+  border-color: rgba(245, 185, 66, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(245, 185, 66, 0.25) inset,
+    0 0 40px rgba(245, 185, 66, 0.2),
+    0 18px 48px rgba(0, 0, 0, 0.35);
+  animation: op-interlude-record-pulse 1.8s ease-in-out infinite;
+}
+
+.op-interlude__record-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(245, 185, 66, 0.35), rgba(255, 138, 45, 0.35));
+  border: 1px solid rgba(255, 248, 242, 0.35);
+  font-size: clamp(14px, 1.8vw, 18px);
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff8f2;
+  animation: op-interlude-badge-pop 0.55s cubic-bezier(0.18, 1.4, 0.32, 1) both;
+}
+
+.op-interlude__record-fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.op-interlude__record-fx i {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  width: 8px;
+  height: 14px;
+  border-radius: 2px;
+  background: #f5b942;
+  opacity: 0;
+  transform: translate(-50%, -50%) rotate(calc(var(--i) * 20deg)) translateY(0);
+  animation: op-interlude-spark 1.1s ease-out calc(var(--i) * 0.04s) infinite;
+}
+
+.op-interlude__record-fx i:nth-child(3n) {
+  background: #ff8a2d;
+  width: 6px;
+  height: 10px;
+}
+
+.op-interlude__record-fx i:nth-child(3n + 1) {
+  background: #b8ff3c;
+}
+
+.op-interlude__record-fx i:nth-child(3n + 2) {
+  background: #2de2ff;
+}
+
+@keyframes op-interlude-record-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.015);
+  }
+}
+
+@keyframes op-interlude-badge-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.82) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes op-interlude-spark {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(calc(var(--i) * 20deg)) translateY(0) scale(0.6);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(calc(var(--i) * 20deg)) translateY(-72px) scale(1);
+  }
 }
 
 .op-interlude__card.is-next b {

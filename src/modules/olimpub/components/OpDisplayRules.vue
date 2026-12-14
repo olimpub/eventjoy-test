@@ -54,11 +54,11 @@
               <b class="op-rules__medal">{{ p.place }}</b>
               <span class="op-rules__points">{{ p.points }}</span>
             </li>
-            <li v-if="showTie" class="op-rules__tie" :title="TIE_TEXT">
-              <q-icon :name="resolveOpRulesIcon('sym_r_equal')" size="1em" aria-hidden="true" />
-              <span class="op-rules__sr">{{ TIE_TEXT }}</span>
-            </li>
           </ul>
+          <p v-if="showTie" class="op-rules__podium-note">
+            <q-icon :name="resolveOpRulesIcon('sym_r_leaderboard')" size="1em" aria-hidden="true" />
+            <span>{{ PLACE_NOTE_TEXT }}</span>
+          </p>
         </div>
       </div>
 
@@ -158,7 +158,8 @@ const MAX_TILES = 3;
 const MAX_BADGES = 4;
 const MAX_PLACES = 5;
 const MAX_FLOW = 6;
-const TIE_TEXT = 'Azonos = azonos hely';
+/** A `scoring.tieNote` jelzőhöz tartozó felirat (a mező neve a kábelen marad, a szöveg itt él). */
+const PLACE_NOTE_TEXT = 'Helyezésért jár pont';
 
 const VARIANT_ICONS: Record<string, string> = {
   main_quiz: 'sym_r_quiz',
@@ -652,34 +653,20 @@ function placeClass(place: number): string {
   border-color: rgba(245, 185, 66, 0.55);
 }
 
-.op-rules__tie {
-  display: grid;
-  place-items: center;
-  align-self: center;
-  width: 1.7em;
-  height: 1.7em;
-  font-size: 3vw;
-  font-size: clamp(22px, min(3vw, 5.6vh), 60px);
-  border-radius: 50%;
+.op-rules__podium-note {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  font-size: 1.8vw;
+  font-size: clamp(16px, min(1.8vw, 3.2vh), 32px);
+  font-weight: 800;
+  line-height: 1.1;
+  color: #ffe8c2;
+}
+
+.op-rules__podium-note :deep(.q-icon) {
   color: var(--op-rules-accent);
-  background: var(--op-rules-accent-soft);
-  border: 1px dashed var(--op-rules-accent);
-}
-
-.op-rules__tie :deep(.q-icon) {
-  font-size: 1em;
-}
-
-.op-rules__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 /* ---------- folyamat ---------- */

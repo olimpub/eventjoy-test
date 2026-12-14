@@ -5,7 +5,7 @@
         <OpMascotVideo
           :src="showVideo ? videoSrc : null"
           :poster="poster"
-          :loop="true"
+          :loop="!reduceMotion"
         />
       </div>
     </div>
@@ -57,9 +57,9 @@ onUnmounted(() => {
   motionQuery?.removeEventListener('change', syncMotion);
 });
 
-const showVideo = computed(
-  () => Boolean(props.videoEnabled && props.videoSrc && !reduceMotion.value)
-);
+/* "Kevesebb mozgás" (sok Android telefonon az akkumulátorkímélő / animáció-kikapcsolás is ez): a kabala klip akkor is
+   lejátszódik, csak nem ismétlődik, így nem marad végig állókép. */
+const showVideo = computed(() => Boolean(props.videoEnabled && props.videoSrc));
 </script>
 
 <style scoped>

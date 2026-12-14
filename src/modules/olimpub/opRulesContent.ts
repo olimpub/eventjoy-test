@@ -27,6 +27,8 @@ export interface OpRulesContext {
   questionCount?: number | null;
   /** Kérdésenkénti időlimit másodpercben, ha ismert. */
   timeSec?: number | null;
+  /** A fordulóban előforduló kérdéstípusok száma, ha ismert (Párbajnál alapértelmezés: 1). */
+  questionTypeCount?: number | null;
 }
 
 export interface OpRulesPoster {
@@ -84,10 +86,16 @@ function subtitleFor(variant: OpRulesVariant, ctx: OpRulesContext): string {
   return `${label} · ${name}`;
 }
 
-/** Csapatjáték csempe; a kérdésszám csak akkor kerül rá, ha ismert. */
+/** Csapatjáték csempe (Gyorsasági); a kérdésszám csak akkor kerül rá, ha ismert. */
 function teamTile(ctx: OpRulesContext, withCount: boolean): OpRulesBadge {
   const count = withCount ? positive(ctx.questionCount) : null;
   return { icon: 'sym_r_groups', label: 'Csapatjáték', ...(count ? { value: `${count} kérdés` } : {}) };
+}
+
+/** Kérdésszám csempe; a szám csak akkor kerül rá, ha ismert. */
+function questionsTile(ctx: OpRulesContext, label: string): OpRulesBadge {
+  const count = positive(ctx.questionCount);
+  return { icon: 'sym_r_help', label, ...(count ? { value: `${count} kérdés` } : {}) };
 }
 
 function phoneTile(): OpRulesBadge {
@@ -104,8 +112,22 @@ function timeTile(ctx: OpRulesContext, knownLabel: string, unknownLabel: string)
 function tilesFor(variant: OpRulesVariant, ctx: OpRulesContext): OpRulesBadge[] {
   switch (variant) {
     case 'main_quiz':
-      return [phoneTile(), timeTile(ctx, 'Kérdésenként', 'Időre megy'), teamTile(ctx, true)];
+      /* Az időlimit kérdésenként eltérhet: ismeretlen (nem fix) esetben a szokásos 20–40 mp sáv. */
+      return [
+        phoneTile(),
+        {
+          icon: 'sym_r_timer',
+          value: positive(ctx.timeSec) ? `${positive(ctx.timeSec)} mp` : '20–40 mp',
+          label: 'Kérdésenként',
+        },
+        questionsTile(ctx, 'Több kérdéstípus'),
+      ];
     case 'duel':
+      return [
+        { icon: 'sym_r_timer', value: '15 mp', label: 'Egy kérdés' },
+        { icon: 'sym_r_check_circle', value: '1', label: 'Jó válasz' },
+        questionsTile(ctx, `${positive(ctx.questionTypeCount) ?? 1} kérdéstípus`),
+      ];
     case 'fast_5':
       return [phoneTile(), timeTile(ctx, 'Azonnal indul', 'Azonnal indul'), teamTile(ctx, true)];
     case 'mozaik':
@@ -136,25 +158,20 @@ function podium(heading: string, points: Array<number | string>): { heading: str
 function scoringFor(variant: OpRulesVariant): OpRulesScoring {
   switch (variant) {
     case 'main_quiz':
-      /* Pontos köztes értéket helyezésenként nem ismerünk: csak az 1. hely (100) és az utolsó (50) szerepel. */
+      /* Pontos köztes értéket helyezésenként nem ismerünk: csak az 1. hely (100) szerepel. */
       return {
         badges: [
           { icon: 'sym_r_bolt', label: 'Gyors' },
           { icon: 'sym_r_check_circle', label: 'Pontos' },
-          { icon: 'sym_r_groups', label: 'Többen jól' },
-          { icon: 'sym_r_trending_down', label: 'Utolsó', value: '50' },
+          { icon: 'sym_r_groups', label: 'Csapat bónusz' },
         ],
         podium: podium('Forduló végén', [100]),
         tieNote: true,
       };
     case 'duel':
       return {
-        badges: [
-          { icon: 'sym_r_bolt', label: 'Leggyorsabb' },
-          { icon: 'sym_r_check_circle', label: 'Csak helyes' },
-        ],
+        badges: [{ icon: 'sym_r_bolt', label: 'A leggyorsabb csapata' }],
         podium: podium('Minden kérdés után', [20, 10, 5]),
-        tieNote: true,
       };
     case 'fast_5':
       return {
@@ -179,19 +196,9 @@ function scoringFor(variant: OpRulesVariant): OpRulesScoring {
 function flowFor(variant: OpRulesVariant): OpRulesFlowStep[] {
   switch (variant) {
     case 'main_quiz':
-      return [
-        { icon: 'sym_r_casino', label: 'Téma' },
-        { icon: 'sym_r_help', label: 'Kérdés' },
-        { icon: 'sym_r_timer', label: 'Válasz' },
-        { icon: 'sym_r_check_circle', label: 'Megoldás' },
-        { icon: 'sym_r_emoji_events', label: 'Eredmény' },
-      ];
     case 'duel':
-      return [
-        { icon: 'sym_r_help', label: 'Kérdés' },
-        { icon: 'sym_r_smartphone', label: 'Válasz' },
-        { icon: 'sym_r_bolt', label: 'Pont' },
-      ];
+      /* Fő kvíz és Párbaj: nincs folyamat-ikonsor. */
+      return [];
     case 'fast_5':
       return [
         { icon: 'sym_r_help', label: 'Kérdés' },

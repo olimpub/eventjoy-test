@@ -1906,7 +1906,33 @@ async function onAdvance(row: CatalogItem | null) {
     const next = liveItems.value.find((item) => item.id === row.id);
     if (next) openItem.value = { ...next, index: row.total as number };
   }
+  /* A lezárt normál kvízkérdés összefoglalója (interlude) a lobby helyett megy ki; ha nem vetíthető, marad a lobby. */
+  const stopped = at >= 0 ? qs[at] : undefined;
+  if (stopped && (await projectInterlude(row, stopped.id, stopped.TypeCode || ''))) return;
   projectLobby(openItem.value || row);
+}
+
+/**
+ * Op.ShowInterlude: lezárt kérdés összefoglaló a kivetítőre és a játékosok telefonjára (a játékos itt kapja meg az
+ * eredményét). Extra játéknál és szóbeli (no_options) kérdésnél a szerver nem vált képernyőt, ezért ott nem hívjuk.
+ * Igaz, ha az összefoglaló kiment.
+ */
+async function projectInterlude(row: CatalogItem, eventQuestionId: number, typeCode: string): Promise<boolean> {
+  if (!fromLive.value || !props.eventId) return false;
+  if (row.extraGameId || row.kind === 'game') return false;
+  if ((row.roundTypeCode || 'main_quiz') !== 'main_quiz') return false;
+  if (isNoOptionsType(typeCode)) return false;
+  const eventId = props.eventId;
+  try {
+    await showOpScreen(eventId, 'Op.ShowInterlude', { EventQuestionID: eventQuestionId });
+  } catch {
+    return false;
+  }
+  lastClock = null;
+  rulesState.value = null;
+  lastFace.value = 'interlude';
+  lastProjection = { face: 'interlude', run: () => void projectInterlude(row, eventQuestionId, typeCode) };
+  return true;
 }
 
 /** Előre / hátra a forduló kérdései között (pl. szakadás után egy kérdés újravetítéséhez). A kérdést a kvízmester indítja. */

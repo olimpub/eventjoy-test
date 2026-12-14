@@ -5,7 +5,15 @@ import type {
   OpRulesScoring,
 } from './components/OpDisplayRules.vue';
 
-export type OpDisplayFace = 'join' | 'topics' | 'draw' | 'lobby' | 'question' | 'results' | 'rules';
+export type OpDisplayFace =
+  | 'join'
+  | 'topics'
+  | 'draw'
+  | 'lobby'
+  | 'question'
+  | 'results'
+  | 'rules'
+  | 'interlude';
 
 export type OpDisplayClockPhase = '' | 'ready' | 'read' | 'play' | 'paused' | 'done';
 
@@ -85,6 +93,36 @@ export interface OpDisplayCommand {
   rulesTiles: OpRulesBadge[];
   rulesScoring: OpRulesScoring;
   rulesFlow: OpRulesFlowStep[];
+  /** `Face === 'interlude'`: összefoglaló kártyák (ShowInterlude / DisplayCast). */
+  interlude?: OpInterludeView | null;
+}
+
+export interface OpInterludeReactions {
+  heart: number;
+  laugh: number;
+  fire: number;
+  sad: number;
+  poop: number;
+}
+
+export interface OpInterludeStatsBlock {
+  correctPct: number | null;
+  fastestElapsedSec: number | null;
+  fastestNickname: string;
+  fastestTeamName: string;
+  reactions: OpInterludeReactions;
+}
+
+export interface OpInterludeView {
+  topic: string;
+  questionNo: number;
+  roundQuestionCount: number;
+  interludeNow: OpInterludeStatsBlock;
+  interludeAllTime: OpInterludeStatsBlock;
+  nextTypeLabel: string;
+  showCorrect: boolean;
+  correctAnswerText: string;
+  fastestRecordBroken: boolean;
 }
 
 export function emptyOpDisplayCommand(): OpDisplayCommand {
@@ -136,6 +174,104 @@ export function emptyOpDisplayCommand(): OpDisplayCommand {
     rulesTiles: [],
     rulesScoring: {},
     rulesFlow: [],
+    interlude: null,
+  };
+}
+
+export function emptyOpInterludeStatsBlock(): OpInterludeStatsBlock {
+  return {
+    correctPct: null,
+    fastestElapsedSec: null,
+    fastestNickname: '',
+    fastestTeamName: '',
+    reactions: { heart: 0, laugh: 0, fire: 0, sad: 0, poop: 0 },
+  };
+}
+
+function interludeReactionCount(block: Record<string, unknown>, key: keyof OpInterludeReactions): number {
+  const cap = key.charAt(0).toUpperCase() + key.slice(1);
+  const bag = asRecord(block.Reactions) || asRecord(block.reactions);
+  const fromBag = bag ? Number(bag[cap] ?? bag[key]) : NaN;
+  if (Number.isFinite(fromBag)) return Math.max(0, fromBag);
+  const flat = Number(block[`React${cap}`] ?? block[`react${cap}`]);
+  return Number.isFinite(flat) ? Math.max(0, flat) : 0;
+}
+
+function parseInterludeStatsBlock(raw: unknown): OpInterludeStatsBlock {
+  const block = asRecord(raw) || {};
+  const fastest = asRecord(block.Fastest) || asRecord(block.fastest);
+  const sec = Number(
+    block.FastestElapsedSec ??
+      block.fastestElapsedSec ??
+      fastest?.ElapsedSec ??
+      fastest?.elapsedSec
+  );
+  return {
+    correctPct: Number.isFinite(Number(block.CorrectPct ?? block.correctPct))
+      ? Number(block.CorrectPct ?? block.correctPct)
+      : null,
+    fastestElapsedSec: Number.isFinite(sec) ? sec : null,
+    fastestNickname: String(
+      block.FastestNickname ?? block.fastestNickname ?? fastest?.Nickname ?? fastest?.nickname ?? ''
+    ).trim(),
+    fastestTeamName: String(
+      block.FastestTeamName ?? block.fastestTeamName ?? fastest?.TeamName ?? fastest?.teamName ?? ''
+    ).trim(),
+    reactions: {
+      heart: interludeReactionCount(block, 'heart'),
+      laugh: interludeReactionCount(block, 'laugh'),
+      fire: interludeReactionCount(block, 'fire'),
+      sad: interludeReactionCount(block, 'sad'),
+      poop: interludeReactionCount(block, 'poop'),
+    },
+  };
+}
+
+function interludeFastestRecordBroken(
+  src: Record<string, unknown>,
+  now: OpInterludeStatsBlock,
+  allTime: OpInterludeStatsBlock
+): boolean {
+  const flag = src.FastestRecordBroken ?? src.fastestRecordBroken ?? src.RecordBroken ?? src.recordBroken;
+  if (flag === true || flag === 1 || flag === '1' || String(flag).toLowerCase() === 'true') return true;
+  const nowSec = now.fastestElapsedSec;
+  const allSec = allTime.fastestElapsedSec;
+  if (nowSec == null || nowSec < 0 || !now.fastestNickname) return false;
+  const prev = Number(
+    src.PreviousAllTimeFastestElapsedSec ??
+      src.previousAllTimeFastestElapsedSec ??
+      src.AllTimeFastestBeforeSec ??
+      src.allTimeFastestBeforeSec
+  );
+  if (Number.isFinite(prev) && prev > 0 && nowSec < prev - 0.0005) return true;
+  if (allSec == null || allSec < 0) return true;
+  /* A frissített AllTime már a mostani győztest mutatja; a korábbi rekord lassabb volt. */
+  if (allSec < nowSec - 0.0005) return false;
+  return true;
+}
+
+export function opInterludeFromCast(raw: unknown): OpInterludeView | null {
+  const src = flattenCast(raw);
+  const face = String(src.Face ?? src.face ?? src.Screen ?? src.screen ?? '').trim().toLowerCase();
+  if (face !== 'interlude') return null;
+  const now = parseInterludeStatsBlock(asRecord(src.Now) || asRecord(src.now) || src);
+  const allTime = parseInterludeStatsBlock(asRecord(src.AllTime) || asRecord(src.allTime) || src);
+  const next = asRecord(src.Next) || asRecord(src.next);
+  const questionNo = Number(src.QuestionNo ?? src.questionNo ?? next?.No ?? next?.no) || 0;
+  const roundQuestionCount =
+    Number(src.RoundQuestionCount ?? src.roundQuestionCount ?? next?.Total ?? next?.total) || 0;
+  return {
+    topic: String(src.TopicName ?? src.topicName ?? src.Title ?? src.title ?? '').trim(),
+    questionNo,
+    roundQuestionCount,
+    interludeNow: now,
+    interludeAllTime: allTime,
+    nextTypeLabel: String(
+      src.NextTypeLabel ?? src.nextTypeLabel ?? next?.TypeLabel ?? next?.typeLabel ?? ''
+    ).trim(),
+    showCorrect: Boolean(src.ShowCorrect ?? src.showCorrect),
+    correctAnswerText: String(src.CorrectAnswerText ?? src.correctAnswerText ?? '').trim(),
+    fastestRecordBroken: interludeFastestRecordBroken(src, now, allTime),
   };
 }
 
@@ -457,7 +593,20 @@ export function commandToCastPayload(command: OpDisplayCommand): Record<string, 
 export function commandFromCast(raw: unknown): OpDisplayCommand | null {
   const src = flattenCast(raw);
   const face = String(src.Face ?? src.face ?? '').trim().toLowerCase();
-  if (!['join', 'topics', 'draw', 'lobby', 'question', 'results', 'rules'].includes(face)) return null;
+  if (!['join', 'topics', 'draw', 'lobby', 'question', 'results', 'rules', 'interlude'].includes(face)) {
+    return null;
+  }
+  if (face === 'interlude') {
+    const interlude = opInterludeFromCast(src);
+    if (!interlude) return null;
+    return asCommand({
+      face: 'interlude',
+      kind: String(src.Kind ?? src.kind ?? '').trim().toLowerCase() === 'game' ? 'game' : 'quiz',
+      title: interlude.topic,
+      nonce: Number(src.Nonce ?? src.nonce) || Date.now(),
+      interlude,
+    });
+  }
   const kind = String(src.Kind ?? src.kind ?? '').trim().toLowerCase() === 'game' ? 'game' : 'quiz';
   const board = String(src.Board ?? src.board ?? '').trim().toLowerCase();
   const extraGameId = String(src.ExtraGameId ?? src.extraGameId ?? src.ExtraGameID ?? '')
@@ -528,6 +677,7 @@ export function commandFromCast(raw: unknown): OpDisplayCommand | null {
     rulesScoring: castRulesScoring(src.Scoring ?? src.scoring),
     rulesFlow: castRulesFlow(src.Flow ?? src.flow),
     nonce: Number(src.Nonce ?? src.nonce) || 0,
+    interlude: null,
   });
 }
 

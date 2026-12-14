@@ -38,14 +38,10 @@
 
     <section
       v-else-if="verdict"
-      class="op-play__result"
-      :class="verdict === 'ok' ? 'is-ok' : 'is-bad'"
+      class="op-play__result is-sent"
     >
-      <div class="op-play__burst" aria-hidden="true">
-        <i v-for="n in 14" :key="n" :style="{ '--i': n }" />
-      </div>
       <div class="op-play__stamp">
-        <q-icon :name="verdict === 'ok' ? 'sym_r_check_circle' : 'sym_r_cancel'" size="84px" />
+        <q-icon name="sym_r_task_alt" size="84px" />
       </div>
       <p>{{ verdictTitle }}</p>
       <small>{{ verdictHint }}</small>
@@ -205,7 +201,6 @@ import {
   OP_REACT_TAP_COOLDOWN_MS,
   opTypeLabel,
 } from '../constants';
-import { matchOpFreetext } from '../freetextMatch';
 import type { OpQuestionPreviewModel } from '../opData';
 import olimpubWordmark from 'src/assets/brand/modules/olimpub/olimpub_logo_full_knockout.png';
 
@@ -263,7 +258,7 @@ const reacts = [
 
 const mixSeed = ref(Math.floor(Math.random() * 1e9) + 1);
 const intro = ref<'read' | null>(null);
-const verdict = ref<'ok' | 'bad' | null>(null);
+const verdict = ref<'sent' | null>(null);
 const reaction = ref<string | null>(null);
 const reactTapCount = ref(0);
 const reactArmed = ref(false);
@@ -298,13 +293,12 @@ const leftSec = computed(() =>
     : remainingRatio.value * (props.question?.timeSec || 0)
 );
 const showReacts = computed(() => Boolean(verdict.value) && reactArmed.value);
-const verdictTitle = computed(() =>
-  verdict.value === 'ok' ? (props.face === 'game' ? 'Helyes' : 'Helyes!') : 'Rossz válasz'
+/* A helyességet a szerver dönti el (a játékos nem kapja meg a megoldást, a `Correct`/`Ratio` mezőket a szerver
+   figyelmen kívül hagyja): beküldés után csak az "elküldve" állapot látszik, az eredmény az interlude képernyőn jön. */
+const verdictTitle = computed(() => 'Elküldve');
+const verdictHint = computed(() =>
+  props.face === 'game' ? 'A pontot a leggyorsabb kapja.' : 'Az eredményt a kérdés után látod.'
 );
-const verdictHint = computed(() => {
-  if (props.face === 'game' && verdict.value === 'ok') return 'A pontot a leggyorsabb kapja.';
-  return verdict.value === 'ok' ? 'Szép volt — várj a következőre.' : 'Most nem jött össze.';
-});
 const shownRatio = computed(() => (intro.value || spoken.value ? 1 : remainingRatio.value));
 const frameColor = computed(() => {
   if (props.face === 'game') {
@@ -422,43 +416,12 @@ const canSend = computed(() => {
   return picked.value.length > 0;
 });
 
-function judgeLocal() {
-  const flags = props.question?.isCorrect || [];
-  if (type.value === 'single') return Boolean(flags[picked.value[0]]);
-  if (type.value === 'multi') {
-    const want = flags.map((on, i) => (on ? i : -1)).filter((i) => i >= 0);
-    const got = [...picked.value].sort((a, b) => a - b);
-    return want.length > 0 && want.length === got.length && want.every((i, n) => i === got[n]);
-  }
-  if (type.value === 'order') {
-    return picked.value.length > 0 && picked.value.every((index, n) => index === n);
-  }
-  if (type.value === 'freetext') {
-    return matchOpFreetext(freeText.value, props.question?.synonyms || []);
-  }
-  if (type.value === 'category') {
-    return options.value.length > 0 && options.value.every((row) => itemCat[row.i] && itemCat[row.i] === row.match);
-  }
-  if (type.value === 'match') {
-    return (
-      rawOptions.value.length > 0 &&
-      rawOptions.value.every((row) => {
-        const right = matchBind[row.i];
-        if (right == null) return false;
-        const text = String(props.question?.matches?.[right] || props.question?.answers?.[right] || '').trim();
-        return text === row.match || right === row.i;
-      })
-    );
-  }
-  return false;
-}
 
 function send() {
   if (locked.value || !canSend.value) return;
   if ((props.remainingSec ?? 1) <= 0 || props.paused) return;
   locked.value = true;
-  const correct = judgeLocal();
-  verdict.value = correct ? 'ok' : 'bad';
+  verdict.value = 'sent';
   reactArmed.value = leftSec.value >= 3;
   emit('submitted', {
     TypeCode: type.value,
@@ -466,8 +429,6 @@ function send() {
     Text: freeText.value.trim(),
     Buckets: { ...itemCat },
     Matches: { ...matchBind },
-    Correct: correct,
-    Ratio: correct ? 1 : 0,
   });
 }
 
@@ -1204,6 +1165,16 @@ onUnmounted(stopIntro);
 
 .op-play__stamp {
   animation: op-stamp-in 0.55s cubic-bezier(0.18, 1.4, 0.32, 1) both;
+}
+
+.op-play__result.is-sent .op-play__stamp {
+  color: #f5b942;
+  filter: drop-shadow(0 0 22px rgba(245, 185, 66, 0.55));
+}
+
+.op-play__result.is-sent p {
+  color: #fff8f2;
+  animation: op-hero-in 0.55s 0.08s both;
 }
 
 .op-play__result.is-ok .op-play__stamp {

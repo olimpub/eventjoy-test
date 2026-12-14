@@ -33,8 +33,8 @@
     </div>
 
     <div v-else>
-      <div class="op-glow" :class="{ 'is-stage': showWaitingRoom || showBreak }" aria-hidden="true" />
-      <div class="op-inner" :class="{ 'is-wait': showWaitingRoom || showBreak }">
+      <div class="op-glow" :class="{ 'is-stage': showWaitingRoom || showBreak || showInterlude }" aria-hidden="true" />
+      <div class="op-inner" :class="{ 'is-wait': showWaitingRoom || showBreak || showInterlude }">
         <div class="op-player-bar">
           <RoleSwitchChip
             :event-id="eventId"
@@ -51,7 +51,7 @@
           </button>
         </div>
 
-        <section v-if="!showWaitingRoom && !showBreak" class="manage-panel">
+        <section v-if="!showWaitingRoom && !showBreak && !showInterlude" class="manage-panel">
           <div class="manage-panel__brand">
             <img :src="brand.wordmark" alt="Olimpub" />
           </div>
@@ -95,6 +95,16 @@
           </p>
           <button type="button" class="op-player-denied__btn" @click="rejoin">Újracsatlakozás</button>
         </section>
+        <OpPlayerInterludeVerdict
+          v-else-if="showInterlude"
+          :key="`interlude-${interludeKey}`"
+          :verdict="interludeVerdict"
+          :correct-text="interludeInfo?.correctText || ''"
+          :type-label="interludeInfo?.nextTypeLabel || ''"
+          :position="interludeInfo?.questionNo || null"
+          :total="interludeInfo?.roundQuestionCount || null"
+          :topic="interludeInfo?.topic || ''"
+        />
         <OpPlayerBreak
           v-else-if="showBreak"
           :type-label="breakInfo?.typeLabel || ''"
@@ -172,6 +182,7 @@ import { useOpLiveResync } from '../useOpLiveResync';
 import { useOpMascotPack } from '../useOpMascotPack';
 import { eventLiveJoinDenied } from 'src/services/signalrService';
 import OpPlayerBreak from '../components/OpPlayerBreak.vue';
+import OpPlayerInterludeVerdict from '../components/OpPlayerInterludeVerdict.vue';
 import OpPlayerLobby from '../components/OpPlayerLobby.vue';
 import OpPlayerWaitingRoom from '../components/OpPlayerWaitingRoom.vue';
 import OpPlayerMosaic from '../components/OpPlayerMosaic.vue';
@@ -466,6 +477,29 @@ const showBreak = computed(() => {
 });
 
 const breakInfo = computed(() => (questionIsActive() ? lastBreak.value : nextBreak.value));
+
+/**
+ * Interlude (lezárt kérdés összefoglaló): a szerver Screen = 'interlude' állapotában a szünet-képernyő helyett a játékos
+ * saját eredménye látszik. A helyességet kizárólag a szerver adja (OpLive.MyAnswerCorrect), a kliens nem ítél.
+ */
+const showInterlude = computed(() => {
+  if (myTeamId.value == null) return false;
+  if (qmOnCatalog()) return false;
+  if (playPhase.value === 'ended' || playPhase.value === 'ceremony') return false;
+  const live = game.value.live;
+  if (String(live.Screen || '').toLowerCase() !== 'interlude') return false;
+  if (live.InterludeEventQuestionID == null) return false;
+  return !questionIsActive();
+});
+const interludeInfo = computed(() => game.value.live.Interlude || null);
+const interludeKey = computed(() => game.value.live.InterludeEventQuestionID ?? 0);
+const interludeVerdict = computed<'ok' | 'bad' | 'skip'>(() => {
+  const live = game.value.live;
+  if (!live.MyAnswerSubmitted) return 'skip';
+  if (live.MyAnswerCorrect === true) return 'ok';
+  if (live.MyAnswerCorrect === false) return 'bad';
+  return 'skip';
+});
 
 const showWaitingRoom = computed(
   () =>
@@ -1208,14 +1242,12 @@ async function onSubmitted(payload: Record<string, unknown>) {
     await submitOpAnswer(numericEventId.value, {
       eventQuestionId: q.id,
       items: buildOpAnswerItems(q, payload),
-      correct: Boolean(payload.Correct),
-      ratio: typeof payload.Ratio === 'number' ? payload.Ratio : payload.Correct ? 1 : 0,
       elapsedMs: Math.min(cap, Math.max(0, elapsed)),
       extra: Boolean(q.ExtraGameId),
     });
   } catch {
     submitFailed.value += 1;
-    /* a helyi verdikt megmarad; a következő Stop pontozása nélkül esik ki */
+    /* a beküldés nem sikerült: a játékos újra próbálhatja (OpPlayerStage feloldja a zárat) */
   }
 }
 

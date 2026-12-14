@@ -333,7 +333,7 @@ export async function showOpLeaderboard(
 
 export async function showOpScreen(
   eventId: number,
-  action: 'Op.ShowLobby' | 'Op.ShowTopics' | 'Op.ShowDraw',
+  action: 'Op.ShowLobby' | 'Op.ShowTopics' | 'Op.ShowDraw' | 'Op.ShowInterlude',
   payload: Record<string, unknown>
 ): Promise<unknown> {
   return postOpGameChange({
@@ -615,13 +615,13 @@ export async function submitOpAnswer(
   input: {
     eventQuestionId: number;
     items: unknown;
-    correct: boolean;
-    ratio: number;
+    /** Elavult: a szerver figyelmen kívül hagyja, a helyességet ő számolja (nem küldjük). */
+    correct?: boolean;
+    ratio?: number;
     elapsedMs: number;
     extra?: boolean;
   }
 ): Promise<unknown> {
-  const ratio = Math.max(0, Math.min(1, input.ratio));
   const extra = Boolean(input.extra);
   return postOpGameChange({
     EventID: eventId,
@@ -634,7 +634,7 @@ export async function submitOpAnswer(
       QuestionID: input.eventQuestionId,
       Items: input.items,
       Correct: input.correct,
-      Ratio: ratio,
+      Ratio: input.ratio == null ? undefined : Math.max(0, Math.min(1, input.ratio)),
       ElapsedMs: Math.max(0, Math.round(input.elapsedMs)),
     },
   });
