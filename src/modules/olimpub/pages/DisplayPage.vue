@@ -86,9 +86,10 @@
       v-else-if="command.face === 'rules'"
       :title="command.rulesTitle || command.title || 'Játékszabály'"
       :subtitle="command.rulesSubtitle"
-      :sections="command.rulesSections"
-      :step="command.rulesStep"
-      :step-count="command.rulesStepCount || undefined"
+      :variant="command.rulesVariant"
+      :tiles="command.rulesTiles"
+      :scoring="command.rulesScoring"
+      :flow="command.rulesFlow"
     />
 
     <OpResultsBoard
@@ -228,6 +229,8 @@ import OpWaitingRoom from '../components/OpWaitingRoom.vue';
 import { opReactGlyph } from '../constants';
 import { fetchOpLeaderboard } from '../opApi';
 import { commandFromCast, displayScoreScope, type OpDisplayCommand } from '../opDisplayChannel';
+import { fetchOpMediaManifest } from '../opMedia';
+import { resolveOpQuestionImageUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
 import '../theme.css';
 
@@ -593,8 +596,11 @@ function isThinCast(next: OpDisplayCommand | null) {
   if (next.face === 'question') return !next.prompt;
   if (next.face === 'draw' || next.face === 'topics') return !next.topics.length;
   if (next.face === 'lobby') return !next.teams.length;
-  /* A rules face tartalma (Sections) a mentett Castban van; üres pingnél a GET hozza. */
-  if (next.face === 'rules') return !next.rulesSections.length;
+  /* A rules face tartalma (Tiles / Scoring) a mentett Castban van; üres pingnél a GET hozza. */
+  if (next.face === 'rules') {
+    const scoring = next.rulesScoring;
+    return !next.rulesTiles.length && !scoring.badges?.length && !scoring.podium?.places.length;
+  }
   /* A CastDisplay ping results-nál is csak Face/Screen: a sorok, a reveal mód és a nonce a mentett Castban vannak. */
   if (next.face === 'results') return !next.rows.length;
   return false;
@@ -638,6 +644,7 @@ function applyDisplayCast(raw: unknown, fromServer = false) {
         clockEndsAt: clockEndsAtFrom(next, current.clockEndsAt),
         tipName: next.tipName || current.tipName,
         tipTeam: next.tipTeam || current.tipTeam,
+        mediaUrl: next.mediaUrl || current.mediaUrl,
       };
     } else if (!fromServer) {
       scheduleFullCast();
@@ -725,8 +732,10 @@ watch(
       action === 'Op.StartExtraQuestion'
     ) {
       const next = questionSlide(body, 'read');
-      if (next?.prompt || next?.mediaUrl) apply(next);
-      else void resyncDisplay().catch(() => undefined);
+      if (next?.prompt || next?.mediaUrl) {
+        apply(next);
+        if (!next.mediaUrl) void resyncDisplay().catch(() => undefined);
+      } else void resyncDisplay().catch(() => undefined);
       return;
     }
     if (action === 'Op.StartClock') {
@@ -835,6 +844,15 @@ async function resyncDisplay() {
           ? 'paused'
           : 'play'
         : 'read';
+    const resolvedImage =
+      (await resolveOpQuestionImageUrl(
+        id,
+        question,
+        command.value?.face === 'question' ? command.value.mediaUrl : null
+      )) ||
+      question.ImageUrl ||
+      question.MediaUrl ||
+      '';
     const next = questionSlide(
       {
         Prompt: question.Prompt,
@@ -843,8 +861,8 @@ async function resyncDisplay() {
         Answers: question.Answers,
         Matches: question.Matches,
         Categories: question.Categories,
-        ImageUrl: question.ImageUrl || question.MediaUrl,
-        MediaUrl: question.MediaUrl || question.ImageUrl,
+        ImageUrl: resolvedImage,
+        MediaUrl: resolvedImage,
         TopicName: question.TopicName,
         AnswerStartedAtUtc: live.AnswerStartedAtUtc,
         ClockLeftMs: live.ClockLeftMs,
@@ -966,8 +984,39 @@ async function connectDisplayLive(): Promise<boolean> {
 
 useOpLiveResync(eventId, resyncDisplay);
 
+let displayMediaToken = 0;
+
+/** A mentett Cast gyakran üres MediaUrl-t hordoz, miközben a kérdés sorában megvan az ImageKey — manifestből pótoljuk. */
+watch(
+  () => {
+    const id = eventId.value;
+    const cmd = command.value;
+    if (!id || cmd?.face !== 'question') return '';
+    const game = store.getGame(id);
+    const qid = game.live.ActiveEventQuestionID;
+    const q = qid != null ? game.questions.find((row) => row.id === qid) : undefined;
+    return [id, qid, q?.ImageKey, q?.ImageUrl, cmd.mediaUrl, cmd.prompt, cmd.nonce].join('|');
+  },
+  async () => {
+    const token = ++displayMediaToken;
+    const id = eventId.value;
+    const cmd = command.value;
+    if (!id || cmd?.face !== 'question') return;
+    const game = store.getGame(id);
+    const qid = game.live.ActiveEventQuestionID;
+    const q = qid != null ? game.questions.find((row) => row.id === qid) : undefined;
+    const next = await resolveOpQuestionImageUrl(id, q, cmd.mediaUrl || null);
+    if (token !== displayMediaToken || command.value?.face !== 'question') return;
+    if (next && command.value.mediaUrl !== next) {
+      command.value = { ...command.value, mediaUrl: next };
+    }
+  },
+  { immediate: true }
+);
+
 onMounted(() => {
   void (async () => {
+    if (eventId.value) void fetchOpMediaManifest(eventId.value).catch(() => undefined);
     await connectDisplayLive();
     if (eventLiveJoinedId.value !== eventId.value) await resyncDisplay().catch(() => undefined);
   })();

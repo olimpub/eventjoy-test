@@ -7,6 +7,7 @@
     </header>
 
     <p v-if="error" class="op-gamer-lobby__error">{{ error }}</p>
+    <p v-if="joining && !mascotLoading" class="op-gamer-lobby__wait">Csapathoz csatlakozás…</p>
 
     <div v-if="canPickTeam" class="op-gamer-lobby__teams">
       <p v-if="!teams.length" class="op-gamer-lobby__empty">Nincs választható csapat.</p>
@@ -50,6 +51,8 @@ const props = withDefaults(
     maxTeamSize?: number | null;
     myTeamId?: number | null;
     joining?: boolean;
+    /** A csapat join után a plüss animációk töltődnek — a fő progress a szülő oldalon. */
+    mascotLoading?: boolean;
     error?: string;
   }>(),
   {
@@ -59,6 +62,7 @@ const props = withDefaults(
     maxTeamSize: null,
     myTeamId: null,
     joining: false,
+    mascotLoading: false,
     error: '',
   }
 );
@@ -150,6 +154,14 @@ h1 {
   text-align: center;
   color: #ffb4b4;
   font-size: 0.92rem;
+}
+
+.op-gamer-lobby__wait {
+  margin: 0;
+  text-align: center;
+  color: rgba(255, 248, 242, 0.78);
+  font-size: 0.9rem;
+  font-weight: 700;
 }
 
 .op-gamer-lobby__empty {

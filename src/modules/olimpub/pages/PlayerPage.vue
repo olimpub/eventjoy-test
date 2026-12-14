@@ -58,6 +58,21 @@
           <h1 class="manage-panel__title">{{ eventName }}</h1>
         </section>
 
+        <section v-if="mascotLoadActive" class="op-mascot-load" role="status" aria-live="polite">
+          <p class="op-mascot-load__label">
+            Plüss animációk letöltése…
+            <strong>{{ mascotLoadDone }}</strong> / {{ mascotLoadTotal }}
+          </p>
+          <q-linear-progress
+            :value="mascotLoadRatio"
+            color="amber-5"
+            track-color="grey-9"
+            rounded
+            size="10px"
+            aria-hidden="true"
+          />
+        </section>
+
         <section v-if="accessBlocked" class="op-player-denied" role="alert">
           <q-icon name="sym_r_lock" size="32px" />
           <p class="op-player-denied__title">Nem érjük el az estét</p>
@@ -73,6 +88,9 @@
           :position="breakInfo?.position ?? null"
           :total="breakInfo?.total ?? null"
           :topic="breakInfo?.topic || ''"
+          :video-src="breakMascotVideo"
+          :poster="breakMascotPoster"
+          :video-enabled="breakMascotVideoEnabled"
         />
         <OpPlayerWaitingRoom
           v-else-if="showWaitingRoom && myTeam"
@@ -94,6 +112,7 @@
           :max-team-size="maxTeamSize"
           :my-team-id="myTeamId"
           :joining="joining"
+          :mascot-loading="mascotLoadActive"
           :error="joinError"
           @join="onJoinTeam"
         />
@@ -129,6 +148,7 @@ import {
 } from '../constants';
 import { resolveOpMediaUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
+import { useOpMascotPack } from '../useOpMascotPack';
 import { eventLiveJoinDenied } from 'src/services/signalrService';
 import OpPlayerBreak from '../components/OpPlayerBreak.vue';
 import OpPlayerLobby from '../components/OpPlayerLobby.vue';
@@ -152,6 +172,8 @@ const auth = useAuthStore();
 const eventStore = useEventStore();
 const masterDataStore = useMasterDataStore();
 const store = useOlimpubStore();
+const mascotPack = useOpMascotPack();
+const mascotPackTeamKey = ref('');
 
 const eventId = computed(() => String(route.params.id));
 const numericEventId = computed(() => nullableNumericId(eventId.value));
@@ -441,6 +463,44 @@ const showWaitingRoom = computed(
 const waitingImage = computed(() =>
   myTeam.value ? kabalaImageOf(myTeam.value, store.kabalas, 'full') : ''
 );
+
+function manifestKeyForKabalaId(kabalaId: number | null | undefined): string | null {
+  if (kabalaId == null) return null;
+  const row = store.kabalas.find((item) => item.id === kabalaId);
+  const key = row?.ManifestKey?.trim();
+  return key || null;
+}
+
+function manifestKeyForTeam(team: { KabalaID: number | null } | null): string | null {
+  if (!team) return null;
+  return manifestKeyForKabalaId(team.KabalaID);
+}
+
+const breakMascotPoster = computed(() => mascotPack.posterUrl.value || waitingImage.value);
+const breakMascotVideo = computed(() => mascotPack.waitingBlobUrl.value);
+const breakMascotVideoEnabled = computed(
+  () => mascotPack.status.value === 'ready' && Boolean(breakMascotVideo.value)
+);
+
+const mascotLoadActive = computed(
+  () => mascotPack.status.value === 'loading' && mascotPack.loadTotal.value > 0
+);
+const mascotLoadDone = computed(() => mascotPack.loadDone.value);
+const mascotLoadTotal = computed(() => mascotPack.loadTotal.value);
+const mascotLoadRatio = computed(() => mascotPack.loadRatio.value);
+
+async function syncMascotPackForTeam(team: { KabalaID: number | null; Name: string } | null) {
+  const packKey = team ? `${team.KabalaID ?? 'x'}:${manifestKeyForTeam(team) ?? ''}` : '';
+  if (!team) {
+    mascotPackTeamKey.value = '';
+    mascotPack.resetPack();
+    return;
+  }
+  if (packKey === mascotPackTeamKey.value && mascotPack.status.value !== 'idle') return;
+  mascotPackTeamKey.value = packKey;
+  mascotPack.setPosterFallback(kabalaImageOf(team, store.kabalas, 'full'));
+  await mascotPack.prefetchAllClips(manifestKeyForTeam(team));
+}
 
 const teammates = computed(() => {
   const teamId = myTeamId.value;
@@ -1123,13 +1183,11 @@ async function onBuzz() {
   }
 }
 
-async function onReacted(glyph: string) {
+function onReacted(glyph: string) {
   if (numericEventId.value == null) return;
-  try {
-    await reactOp(numericEventId.value, glyph);
-  } catch {
+  void reactOp(numericEventId.value, glyph).catch(() => {
     /* a TV ping nélkül is megjeleníti a gombot; ne dobjuk a kérdést */
-  }
+  });
 }
 
 async function onLeaveTeam() {
@@ -1144,6 +1202,8 @@ async function onLeaveTeam() {
     await leaveOpTeam(numericEventId.value);
     localTeamId.value = null;
     if (teamKey.value) localStorage.removeItem(teamKey.value);
+    mascotPackTeamKey.value = '';
+    mascotPack.resetPack();
     store.dropOwnTeam(eventId.value, eventUserId.value);
     await store.loadGame(eventId.value);
   } catch (error) {
@@ -1165,6 +1225,10 @@ async function onJoinTeam(teamId: number) {
     localTeamId.value = teamId;
     if (teamKey.value) localStorage.setItem(teamKey.value, String(teamId));
     await store.loadGame(eventId.value);
+    const joined =
+      lobbyTeams.value.find((row) => row.id === teamId) ||
+      (team ? { ...team, id: teamId } : null);
+    await syncMascotPackForTeam(joined);
   } catch (error) {
     joinError.value = readAxiosErrorMessage(error, 'A csapathoz csatlakozás nem sikerült.');
   } finally {
@@ -1192,6 +1256,15 @@ watch(
   (next, prev) => {
     if (prev && next && next !== prev) void refreshLobby();
   }
+);
+
+watch(
+  () => [myTeamId.value, store.kabalas.length, joining.value] as const,
+  () => {
+    if (joining.value || myTeamId.value == null) return;
+    void syncMascotPackForTeam(myTeam.value);
+  },
+  { immediate: true }
 );
 
 onMounted(() => {
@@ -1234,6 +1307,7 @@ watch(
 onUnmounted(() => {
   if (tick != null) window.clearInterval(tick);
   stopGapPolling();
+  mascotPack.resetPack();
   store.stopPlayerSync(eventId.value);
 });
 </script>
@@ -1269,6 +1343,26 @@ onUnmounted(() => {
   margin-bottom: 10px;
   position: relative;
   z-index: 2;
+}
+
+.op-mascot-load {
+  margin: 0 0 14px;
+  padding: 12px 14px 14px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(245, 185, 66, 0.35);
+}
+
+.op-mascot-load__label {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: rgba(255, 248, 242, 0.92);
+}
+
+.op-mascot-load__label strong {
+  color: #f5b942;
+  font-size: 16px;
 }
 
 .manage-panel {

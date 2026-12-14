@@ -11,7 +11,8 @@ EventType **43**. `EventTypes.OPFlg` (bit, mint `PTAFlg`). `Pta.*` és PTA tábl
 | Method | Path | Megjegyzés |
 |---|---|---|
 | POST | `/event/save` | `OpSettings` ha `OPFlg` |
-| GET | `/op/master` | JWT: `OpKabalas` (csak Active, `Assets` profile/full), `OpTopics` (nem `/user/data`) |
+| GET | `/op/master` | JWT: `OpKabalas` (csak Active, `ManifestKey` `string\|null` — sysadmin tölti ki, nincs seed, `Assets` profile/full), `OpTopics` (nem `/user/data`) |
+| GET | `/op/mascots/config` | JWT: kabala CDN config `{ baseUrl, manifestUrl, defaultManifestKey }` (`200`), `401` ha nincs JWT, `503` ha `MascotCdnBaseUrl` hiányzik. App settingek: `MascotCdnBaseUrl`, `MascotDefaultId` (default `01_Zodrobi`) |
 | GET | `/sysadmin/olimpub/kabalas` | sysadmin: teljes kabala törzs, inaktívval. [`olimpub-kabala-admin.md`](./olimpub-kabala-admin.md) |
 | GET | `/sysadmin/olimpub/kabalas/upload-url` | sysadmin: kabala fájl write SAS (`slot=profile\|full`) |
 | POST | `/sysadmin/olimpub/kabalas` | sysadmin: kabala insert/update (`id: 0` = új) |
@@ -98,10 +99,11 @@ Minden táblán `id int IDENTITY PK`, `ActiveFlg bit NOT NULL DEFAULT 1`, hacsak
 ```sql
 CREATE SCHEMA OP;
 
--- Törzs
+-- Törzs (élő DB táblanév: OP.tblKabala; ManifestKey migráció: SQL/Scripts/op-kabala-manifestkey.sql, sysadmin tölti ki)
 CREATE TABLE OP.Kabala (
   id int IDENTITY PRIMARY KEY,
   Name nvarchar(80) NOT NULL,
+  ManifestKey varchar(64) NULL,
   ActiveFlg bit NOT NULL DEFAULT 1
 );
 CREATE UNIQUE INDEX UX_OP_Kabala_Name ON OP.Kabala (Name) WHERE ActiveFlg = 1;

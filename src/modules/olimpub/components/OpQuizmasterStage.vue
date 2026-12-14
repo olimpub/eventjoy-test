@@ -242,25 +242,10 @@
       </button>
     </div>
     <div v-if="rulesActive" class="op-qm__rulesbar" role="group" aria-label="Játékszabály vetítése">
-      <button
-        type="button"
-        class="op-qm__rulesbar-step"
-        aria-label="Előző oldal"
-        :disabled="rulesStep <= 0"
-        @click="emit('gameRules', 'prev', phase)"
-      >
-        ‹ Előző
-      </button>
-      <p class="op-qm__rulesbar-count" aria-live="polite">{{ rulesStep + 1 }} / {{ rulesCount }}</p>
-      <button
-        type="button"
-        class="op-qm__rulesbar-step"
-        aria-label="Következő oldal"
-        :disabled="rulesStep >= rulesCount - 1"
-        @click="emit('gameRules', 'next', phase)"
-      >
-        Következő ›
-      </button>
+      <p class="op-qm__rulesbar-status" aria-live="polite">
+        <q-icon name="sym_r_menu_book" size="20px" aria-hidden="true" />
+        Szabály a kivetítőn
+      </p>
       <button
         type="button"
         class="op-qm__rulesbar-close"
@@ -414,8 +399,8 @@ const emit = defineEmits<{
   castResults: [mode: 'standings' | 'finale'];
   clock: [payload: { phase: Phase; totalMs: number; leftMs: number; endsAt: number; hold: boolean; tipName?: string; tipTeam?: string; outTeamIds?: number[] }];
   revealAnswer: [];
-  /** Játékszabály vetítése: megnyitás, lapozás, bezárás (visszaállítás) vagy elengedés (másik vetítés indult). */
-  gameRules: [action: 'open' | 'prev' | 'next' | 'close' | 'dismiss', phase: Phase];
+  /** Játékszabály vetítése: megnyitás, bezárás (visszaállítás) vagy elengedés (másik vetítés indult). */
+  gameRules: [action: 'open' | 'close' | 'dismiss', phase: Phase];
 }>();
 
 const props = withDefaults(
@@ -451,9 +436,6 @@ const props = withDefaults(
     resultPrecise?: boolean;
     /** A Játékszabály épp ki van vetítve (a szülő állapota): a vezérlősáv látszik. */
     rulesActive?: boolean;
-    /** A vetített szabályoldal indexe (0-tól) és az oldalak száma. */
-    rulesStep?: number;
-    rulesCount?: number;
   }>(),
   {
     topic: '',
@@ -479,8 +461,6 @@ const props = withDefaults(
     resultLoading: false,
     resultPrecise: false,
     rulesActive: false,
-    rulesStep: 0,
-    rulesCount: 0,
   }
 );
 
@@ -2497,7 +2477,7 @@ onUnmounted(() => {
 .op-qm__rulesbar {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 1fr;
   align-items: center;
   gap: 8px;
   margin-top: 8px;
@@ -2507,17 +2487,17 @@ onUnmounted(() => {
   background: rgba(192, 132, 252, 0.16);
 }
 
-.op-qm__rulesbar-count {
+.op-qm__rulesbar-status {
   margin: 0;
-  min-width: 64px;
-  text-align: center;
-  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 16px;
   font-weight: 900;
-  font-variant-numeric: tabular-nums;
   color: #f5d0fe;
 }
 
-.op-qm__rulesbar-step,
 .op-qm__rulesbar-close {
   min-height: 48px;
   padding: 0 12px;
@@ -2528,20 +2508,9 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.op-qm__rulesbar-step {
-  background: #c084fc;
-  color: #1c0730;
-}
-
 .op-qm__rulesbar-close {
-  grid-column: 1 / -1;
   background: rgba(255, 248, 242, 0.14);
   color: #fff8f2;
-}
-
-.op-qm__rulesbar-step:disabled {
-  cursor: default;
-  opacity: 0.35;
 }
 
 .op-qm__sample {

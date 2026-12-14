@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { opQuestionImageUrl, type OpEventQuestion } from './opData';
 import { fetchOpMediaManifest, hashOpFile, type OpMediaItem } from './opMedia';
 
 const CACHE_NAME = 'op-media-v1';
@@ -22,6 +23,17 @@ function loadManifest(eventId: number | string): Promise<OpMediaItem[]> {
 
 function isPlayableUrl(url: string | null | undefined): url is string {
   return Boolean(url && (/^https?:\/\//i.test(url) || url.startsWith('blob:') || url.startsWith('data:')));
+}
+
+/** Kérdés kép URL: közvetlen mezők, majd manifest / helyi cache az ImageKey-hez. */
+export async function resolveOpQuestionImageUrl(
+  eventId: number | string,
+  row: Pick<OpEventQuestion, 'ImageKey' | 'ImageUrl' | 'MediaUrl'> | null | undefined,
+  extraFallback?: string | null
+): Promise<string | null> {
+  const fallback = (row ? opQuestionImageUrl(row) : null) || extraFallback || null;
+  if (!row && !fallback) return null;
+  return resolveOpMediaUrl(eventId, row?.ImageKey ?? null, fallback);
 }
 
 /** Kulcsból cím: a kérdés GET gyakran csak ImageKey / AudioKey-t ad, URL nélkül. */

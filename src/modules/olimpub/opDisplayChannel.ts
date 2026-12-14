@@ -1,13 +1,11 @@
-export type OpDisplayFace = 'join' | 'topics' | 'draw' | 'lobby' | 'question' | 'results' | 'rules';
+import type {
+  OpRulesBadge,
+  OpRulesFlowStep,
+  OpRulesPlace,
+  OpRulesScoring,
+} from './components/OpDisplayRules.vue';
 
-/** A `rules` (Játékszabály) kivetítő egy oldala; megfelel az `OpDisplayRules` komponens szekciójának. */
-export interface OpDisplayRulesSection {
-  heading: string;
-  /** Material Symbols név (`sym_r_...`). */
-  icon?: string;
-  lines: string[];
-  note?: string;
-}
+export type OpDisplayFace = 'join' | 'topics' | 'draw' | 'lobby' | 'question' | 'results' | 'rules';
 
 export type OpDisplayClockPhase = '' | 'ready' | 'read' | 'play' | 'paused' | 'done';
 
@@ -80,12 +78,13 @@ export interface OpDisplayCommand {
   tipName: string;
   tipTeam: string;
   mosaicOutTeamIds: number[];
-  /** `rules` face: cím (a cast `Title` mezője), alcím, oldalak, aktuális oldal (0-tól) és oldalszám. */
+  /** `rules` face (egyoldalas ikonos plakát): cím (a cast `Title` mezője), alcím, variáns, csempék, pontsáv, folyamat. */
   rulesTitle: string;
   rulesSubtitle: string;
-  rulesSections: OpDisplayRulesSection[];
-  rulesStep: number;
-  rulesStepCount: number;
+  rulesVariant: string;
+  rulesTiles: OpRulesBadge[];
+  rulesScoring: OpRulesScoring;
+  rulesFlow: OpRulesFlowStep[];
 }
 
 export function emptyOpDisplayCommand(): OpDisplayCommand {
@@ -133,9 +132,10 @@ export function emptyOpDisplayCommand(): OpDisplayCommand {
     mosaicOutTeamIds: [],
     rulesTitle: '',
     rulesSubtitle: '',
-    rulesSections: [],
-    rulesStep: 0,
-    rulesStepCount: 0,
+    rulesVariant: '',
+    rulesTiles: [],
+    rulesScoring: {},
+    rulesFlow: [],
   };
 }
 
@@ -157,7 +157,9 @@ function asCommand(value: Partial<OpDisplayCommand> | null | undefined): OpDispl
     corrects: value.corrects || [],
     teams: value.teams || [],
     mosaicOutTeamIds: value.mosaicOutTeamIds || [],
-    rulesSections: value.rulesSections || [],
+    rulesTiles: value.rulesTiles || [],
+    rulesScoring: value.rulesScoring || {},
+    rulesFlow: value.rulesFlow || [],
     board: String(value.board || ''),
     roundId: value.roundId ?? null,
     extraGameId: String(value.extraGameId || '').trim().toUpperCase(),
@@ -287,22 +289,73 @@ function castTeams(raw: unknown): OpDisplayLobbyTeam[] {
     .filter((row): row is OpDisplayLobbyTeam => Boolean(row));
 }
 
-function castRulesSections(raw: unknown): OpDisplayRulesSection[] {
+const RULES_MAX_TILES = 3;
+const RULES_MAX_FLOW = 6;
+
+function castText(raw: unknown): string {
+  return raw == null || typeof raw === 'object' ? '' : String(raw).trim();
+}
+
+/** Csempe / jelvény: `{ Icon, Label, Value? }` (PascalCase + camelCase); címke és érték nélküli elem kiesik. */
+function castRulesBadges(raw: unknown): OpRulesBadge[] {
   const list = Array.isArray(raw) ? raw : [];
   return list
-    .map((item): OpDisplayRulesSection | null => {
+    .map((item): OpRulesBadge | null => {
       const row = asRecord(item);
       if (!row) return null;
-      const heading = String(row.Heading ?? row.heading ?? '').trim();
-      const lines = castStrings(row.Lines ?? row.lines)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      const icon = String(row.Icon ?? row.icon ?? '').trim();
-      const note = String(row.Note ?? row.note ?? '').trim();
-      if (!heading && !lines.length && !note) return null;
-      return { heading, lines, ...(icon ? { icon } : {}), ...(note ? { note } : {}) };
+      const label = castText(row.Label ?? row.label);
+      const value = castText(row.Value ?? row.value);
+      const icon = castText(row.Icon ?? row.icon);
+      if (!label && !value) return null;
+      return { label, ...(icon ? { icon } : {}), ...(value ? { value } : {}) };
     })
-    .filter((row): row is OpDisplayRulesSection => Boolean(row));
+    .filter((row): row is OpRulesBadge => Boolean(row));
+}
+
+function castRulesPlaces(raw: unknown): OpRulesPlace[] {
+  const list = Array.isArray(raw) ? raw : [];
+  return list
+    .map((item): OpRulesPlace | null => {
+      const row = asRecord(item);
+      if (!row) return null;
+      const place = Math.floor(Number(row.Place ?? row.place));
+      const rawPoints = row.Points ?? row.points;
+      const points = typeof rawPoints === 'number' && Number.isFinite(rawPoints) ? rawPoints : castText(rawPoints);
+      if (!Number.isFinite(place) || place < 1 || points === '') return null;
+      return { place, points };
+    })
+    .filter((row): row is OpRulesPlace => Boolean(row));
+}
+
+function castRulesScoring(raw: unknown): OpRulesScoring {
+  const src = asRecord(raw);
+  if (!src) return {};
+  const badges = castRulesBadges(src.Badges ?? src.badges);
+  const podiumSrc = asRecord(src.Podium ?? src.podium);
+  const places = podiumSrc ? castRulesPlaces(podiumSrc.Places ?? podiumSrc.places) : [];
+  const heading = podiumSrc ? castText(podiumSrc.Heading ?? podiumSrc.heading) : '';
+  const tieRaw = src.TieNote ?? src.tieNote;
+  const tieNote = tieRaw === true || tieRaw === 1 || String(tieRaw).toLowerCase() === 'true';
+  return {
+    ...(badges.length ? { badges } : {}),
+    ...(places.length ? { podium: { ...(heading ? { heading } : {}), places } } : {}),
+    ...(tieNote ? { tieNote: true } : {}),
+  };
+}
+
+function castRulesFlow(raw: unknown): OpRulesFlowStep[] {
+  const list = Array.isArray(raw) ? raw : [];
+  return list
+    .map((item): OpRulesFlowStep | null => {
+      const row = asRecord(item);
+      if (!row) return null;
+      const label = castText(row.Label ?? row.label);
+      const icon = castText(row.Icon ?? row.icon);
+      if (!label && !icon) return null;
+      return { label, ...(icon ? { icon } : {}) };
+    })
+    .filter((row): row is OpRulesFlowStep => Boolean(row))
+    .slice(0, RULES_MAX_FLOW);
 }
 
 function castCount(raw: unknown): number | null {
@@ -372,14 +425,30 @@ export function commandToCastPayload(command: OpDisplayCommand): Record<string, 
       ? {
           Title: command.rulesTitle || command.title,
           Subtitle: command.rulesSubtitle,
-          Sections: command.rulesSections.map((section) => ({
-            Heading: section.heading,
-            Lines: section.lines,
-            Icon: section.icon || undefined,
-            Note: section.note || undefined,
+          Variant: command.rulesVariant || undefined,
+          Tiles: command.rulesTiles.slice(0, RULES_MAX_TILES).map((tile) => ({
+            Icon: tile.icon || undefined,
+            Label: tile.label,
+            Value: tile.value || undefined,
           })),
-          Step: command.rulesStep,
-          StepCount: command.rulesStepCount || command.rulesSections.length,
+          Scoring: {
+            Badges: (command.rulesScoring.badges || []).map((badge) => ({
+              Icon: badge.icon || undefined,
+              Label: badge.label,
+              Value: badge.value || undefined,
+            })),
+            Podium: command.rulesScoring.podium
+              ? {
+                  Heading: command.rulesScoring.podium.heading || undefined,
+                  Places: command.rulesScoring.podium.places.map((p) => ({ Place: p.place, Points: p.points })),
+                }
+              : undefined,
+            TieNote: command.rulesScoring.tieNote ? true : undefined,
+          },
+          Flow: command.rulesFlow.slice(0, RULES_MAX_FLOW).map((step) => ({
+            Icon: step.icon || undefined,
+            Label: step.label,
+          })),
         }
       : {}),
   };
@@ -453,9 +522,11 @@ export function commandFromCast(raw: unknown): OpDisplayCommand | null {
     correctText: String(src.CorrectText ?? src.correctText ?? ''),
     rulesTitle: face === 'rules' ? String(src.Title ?? src.title ?? '') : '',
     rulesSubtitle: String(src.Subtitle ?? src.subtitle ?? ''),
-    rulesSections: castRulesSections(src.Sections ?? src.sections),
-    rulesStep: Math.max(0, Math.floor(Number(src.Step ?? src.step) || 0)),
-    rulesStepCount: Math.max(0, Math.floor(Number(src.StepCount ?? src.stepCount) || 0)),
+    /* A korábbi kliens `Sections[]` / `Step` / `StepCount` mezőit csendben figyelmen kívül hagyjuk. */
+    rulesVariant: face === 'rules' ? castText(src.Variant ?? src.variant).toLowerCase() : '',
+    rulesTiles: castRulesBadges(src.Tiles ?? src.tiles).slice(0, RULES_MAX_TILES),
+    rulesScoring: castRulesScoring(src.Scoring ?? src.scoring),
+    rulesFlow: castRulesFlow(src.Flow ?? src.flow),
     nonce: Number(src.Nonce ?? src.nonce) || 0,
   });
 }

@@ -1,12 +1,18 @@
 /**
- * OlimPub "Játékszabály" kivetítő: a TV-n megjelenő szöveg összeállítása.
+ * OlimPub "Játékszabály" kivetítő: az egyoldalas ikonos plakát tartalmának összeállítása.
  *
  * Tiszta, állapotmentes modul (nincs store / API): a bemenet a forduló típusa és az élő adatból ismert
- * számok, a kimenet a `rules` face (`OpDisplayRules`) `{ title, subtitle, sections[] }` tartalma.
- * A szöveg a szerver tényleges pontozását tükrözi, köznyelven; belső képlet nincs benne.
- * Ha egy szám (kérdésszám, időlimit) nem ismert, a mondat szám nélkül szól, nem találunk ki értéket.
+ * számok, a kimenet a `rules` face (`OpDisplayRules`) `{ title, subtitle, variant, tiles, scoring, flow }` tartalma.
+ * Nincs benne mondat: ikon + rövid címke (2-3 szó) + nagy érték. A pontértékek a szerver tényleges
+ * pontozását tükrözik; belső képlet nincs benne, köztes (nem ismert) pontszámot nem találunk ki.
+ * Ha egy szám (kérdésszám, időlimit) nem ismert, kimarad az érték, nem találunk ki értéket.
  */
-import type { OpDisplayRulesSection } from './opDisplayChannel';
+import type {
+  OpRulesBadge,
+  OpRulesFlowStep,
+  OpRulesPlace,
+  OpRulesScoring,
+} from './components/OpDisplayRules.vue';
 
 export type OpRulesVariant = 'main_quiz' | 'duel' | 'fast_5' | 'mozaik' | 'karaoke' | 'manual';
 
@@ -23,17 +29,15 @@ export interface OpRulesContext {
   timeSec?: number | null;
 }
 
-export interface OpRulesContent {
+export interface OpRulesPoster {
   title: string;
   subtitle: string;
-  sections: OpDisplayRulesSection[];
+  variant: OpRulesVariant;
+  /** Max 3 csempe. */
+  tiles: OpRulesBadge[];
+  scoring: OpRulesScoring;
+  flow: OpRulesFlowStep[];
 }
-
-export const OP_RULES_STEP_COUNT = 3;
-
-const ICON_PLAY = 'sym_r_sports_esports';
-const ICON_SCORE = 'sym_r_scoreboard';
-const ICON_FLOW = 'sym_r_route';
 
 /** Az extra játék azonosítója a forduló típusából és (tartalékként) a nevéből; ha nem állapítható meg: ''. */
 export function inferOpExtraGameId(roundTypeCode?: string | null, roundName?: string | null): string {
@@ -80,262 +84,149 @@ function subtitleFor(variant: OpRulesVariant, ctx: OpRulesContext): string {
   return `${label} · ${name}`;
 }
 
-/** Kérdésszám + időlimit mondat (csak az ismert részekből); üres, ha egyik sem ismert. */
-function countAndTime(ctx: OpRulesContext, withTime: boolean): string {
-  const count = positive(ctx.questionCount);
-  const time = withTime ? positive(ctx.timeSec) : null;
-  if (count && time) return `${count} kérdés lesz, kérdésenként ${time} másodperc a válaszra.`;
-  if (count) return `${count} kérdés lesz, kérdésenként korlátozott idővel.`;
-  if (time) return `Kérdésenként ${time} másodperc van a válaszra.`;
-  return '';
+/** Csapatjáték csempe; a kérdésszám csak akkor kerül rá, ha ismert. */
+function teamTile(ctx: OpRulesContext, withCount: boolean): OpRulesBadge {
+  const count = withCount ? positive(ctx.questionCount) : null;
+  return { icon: 'sym_r_groups', label: 'Csapatjáték', ...(count ? { value: `${count} kérdés` } : {}) };
 }
 
-function compact(lines: Array<string | false | null | undefined>): string[] {
-  return lines.filter((line): line is string => typeof line === 'string' && line.trim().length > 0);
+function phoneTile(): OpRulesBadge {
+  return { icon: 'sym_r_smartphone', label: 'Telefonon válasz' };
 }
 
-const PHONE_LINE = 'A kérdés a nagy képernyőn jelenik meg, a választ a saját telefonotokon adjátok meg.';
-const TIE_LINE = 'Azonos pontszám azonos helyezést ad.';
-
-function howToPlay(variant: OpRulesVariant, ctx: OpRulesContext): OpDisplayRulesSection {
-  const heading = 'Hogyan játszunk?';
-  if (variant === 'main_quiz') {
-    const count = positive(ctx.questionCount);
-    return {
-      heading,
-      icon: ICON_PLAY,
-      lines: compact([
-        PHONE_LINE,
-        'Csapatban játszotok: a csapat teljesítménye számít.',
-        'Először felolvasási idő van, ilyenkor még nem lehet válaszolni.',
-        'Utána a kvízmester elindítja az órát: a lejárta előtt küldjétek be a választ.',
-        count ? `Ebben a fordulóban ${count} kérdés lesz.` : 'Kérdésenként korlátozott idő van a válaszra.',
-      ]),
-    };
-  }
-  if (variant === 'duel' || variant === 'fast_5') {
-    return {
-      heading,
-      icon: ICON_PLAY,
-      lines: compact([
-        PHONE_LINE,
-        'Csapatban játszotok: a csapat teljesítménye számít.',
-        'A kérdés megjelenésekor azonnal indul az idő, ezért a gyorsaság sokat számít.',
-        countAndTime(ctx, true) || 'Kérdésenként korlátozott idő van a válaszra.',
-      ]),
-    };
-  }
-  if (variant === 'mozaik') {
-    return {
-      heading,
-      icon: ICON_PLAY,
-      lines: compact([
-        'A feladat a nagy képernyőn jelenik meg, a tippet a saját telefonotokon adjátok meg.',
-        'Csapatban játszotok: a csapat teljesítménye számít.',
-        'A kvízmester dönti el, hogy a tipp jó-e.',
-      ]),
-    };
-  }
-  if (variant === 'karaoke') {
-    return {
-      heading,
-      icon: ICON_PLAY,
-      lines: compact([
-        'A feladat a nagy képernyőn jelenik meg.',
-        'Csapatban játszotok: a csapat teljesítménye számít.',
-        'A kvízmester figyeli az előadást, és ő pontoz.',
-      ]),
-    };
-  }
-  return {
-    heading,
-    icon: ICON_PLAY,
-    lines: compact([
-      'A feladat a nagy képernyőn jelenik meg.',
-      'Csapatban játszotok: a csapat teljesítménye számít.',
-      'A kvízmester vezeti a játékot, és ő dönt a pontokról.',
-    ]),
-  };
+function timeTile(ctx: OpRulesContext, knownLabel: string, unknownLabel: string): OpRulesBadge {
+  const time = positive(ctx.timeSec);
+  return time
+    ? { icon: 'sym_r_timer', value: `${time} mp`, label: knownLabel }
+    : { icon: 'sym_r_timer', label: unknownLabel };
 }
 
-function howToScore(variant: OpRulesVariant): OpDisplayRulesSection {
-  const heading = 'Hogyan pontozunk?';
-  if (variant === 'main_quiz') {
-    return {
-      heading,
-      icon: ICON_SCORE,
-      lines: [
-        'Minden kérdésnél a csapatok teljesítménye alapján rangsor készül.',
-        'Számít, mennyire helyes a válasz: a részben jó válaszért is jár részpont.',
-        'Az alappont a kérdés nehézségétől függ: a szöveges, összetett kérdés többet ér.',
-        'Számít a gyorsaság: minél előbb válaszoltok, annál több pont jár.',
-        'Számít, hányan válaszoltak jól a csapatból. Hibás válaszért nincs pontlevonás.',
-        'A forduló végén helyezés szerint jár pont: a legjobb csapat 100-at kap, a többi arányosan kevesebbet.',
-        'Csak az a csapat kap pontot, amelyik válaszolt. ' + TIE_LINE,
-      ],
-      note: 'Gyors és pontos = több pont. A kvízmester kézzel is javíthat a pontszámon.',
-    };
+function tilesFor(variant: OpRulesVariant, ctx: OpRulesContext): OpRulesBadge[] {
+  switch (variant) {
+    case 'main_quiz':
+      return [phoneTile(), timeTile(ctx, 'Kérdésenként', 'Időre megy'), teamTile(ctx, true)];
+    case 'duel':
+    case 'fast_5':
+      return [phoneTile(), timeTile(ctx, 'Azonnal indul', 'Azonnal indul'), teamTile(ctx, true)];
+    case 'mozaik':
+      return [
+        { icon: 'sym_r_grid_view', label: 'Kép a kivetítőn' },
+        { icon: 'sym_r_smartphone', label: 'Tipp telefonon' },
+        { icon: 'sym_r_gavel', label: 'Kvízmester dönt' },
+      ];
+    case 'karaoke':
+      return [
+        { icon: 'sym_r_mic', label: 'Előadás' },
+        { icon: 'sym_r_gavel', label: 'Kvízmester pontoz' },
+        { icon: 'sym_r_theater_comedy', label: 'Show' },
+      ];
+    default:
+      return [
+        { icon: 'sym_r_sports_esports', label: 'Extra játék' },
+        { icon: 'sym_r_gavel', label: 'Kvízmester dönt' },
+        { icon: 'sym_r_groups', label: 'Csapatjáték' },
+      ];
   }
-  if (variant === 'duel') {
-    return {
-      heading,
-      icon: ICON_SCORE,
-      lines: [
-        'Minden kérdés után azonnal pont jár a három leggyorsabb helyes válaszadó csapatnak.',
-        '1. hely: 20 pont',
-        '2. hely: 10 pont',
-        '3. hely: 5 pont',
-        'Csak a helyes válasz számít, a sorrendet a gyorsaság dönti el.',
-        TIE_LINE,
-      ],
-      note: 'Gyors és pontos = több pont.',
-    };
-  }
-  if (variant === 'fast_5') {
-    return {
-      heading,
-      icon: ICON_SCORE,
-      lines: [
-        'Minden csapat a legjobb, vagyis a leggyorsabb helyes válaszával verseng.',
-        'A pont a forduló végén jár, helyezés szerint:',
-        '1. hely: 50 pont · 2. hely: 40 pont · 3. hely: 30 pont',
-        '4. hely: 20 pont · 5. hely: 10 pont',
-        'Csak az a csapat kap pontot, amelyik válaszolt.',
-        TIE_LINE,
-      ],
-      note: 'Gyors és pontos = több pont.',
-    };
-  }
-  if (variant === 'mozaik') {
-    return {
-      heading,
-      icon: ICON_SCORE,
-      lines: [
-        'A pontot a kvízmester adja kézzel.',
-        'Helyes tipp: +10 pont a csapatnak.',
-        'Téves tippnél a csapat kiesik az adott kérdésből.',
-        'A többi csapat ilyenkor tovább tippelhet.',
-        TIE_LINE,
-      ],
-      note: 'Gondold végig, mielőtt tippelsz: egy téves tipp kiejti a csapatot.',
-    };
-  }
-  if (variant === 'karaoke') {
-    return {
-      heading,
-      icon: ICON_SCORE,
-      lines: [
-        'A pontot a kvízmester adja kézzel, a teljesítmény alapján.',
-        'A kiemelkedő, „pro” teljesítményért +20 pont jár.',
-        TIE_LINE,
-      ],
-      note: 'Hozz egy igazi showt: a teljesítmény számít!',
-    };
-  }
-  return {
-    heading,
-    icon: ICON_SCORE,
-    lines: [
-      'A kvízmester pontoz: a teljesítmény alapján ad pontot a csapatoknak.',
-      'Nincs automatikus számolás, a pontokat a kvízmester írja jóvá.',
-      TIE_LINE,
-    ],
-    note: 'A kvízmester kézzel is javíthat a pontszámon.',
-  };
 }
 
-function flow(variant: OpRulesVariant, ctx: OpRulesContext): OpDisplayRulesSection {
-  const heading = 'A forduló menete';
-  if (variant === 'main_quiz') {
-    const count = positive(ctx.questionCount);
-    return {
-      heading,
-      icon: ICON_FLOW,
-      lines: compact([
-        'Először témaválasztás és sorsolás a nagy képernyőn.',
-        'Megjelenik a kérdés, felolvassuk, majd elindul az óra: ilyenkor válaszoltok a telefonon.',
-        'Lejár az idő: kiderül a helyes válasz.',
-        'Statisztikát is láttok: „Most” és „All-time” százalék, leggyorsabb válaszadó, reakciók.',
-        count
-          ? `A kérdések a forduló végéig ismétlődnek (összesen ${count}).`
-          : 'A kérdések a forduló végéig ismétlődnek.',
-        'A forduló végén eredményhirdetés jön a tabellával: a helyezések pontot érnek.',
-      ]),
-    };
+function podium(heading: string, points: Array<number | string>): { heading: string; places: OpRulesPlace[] } {
+  return { heading, places: points.map((p, i) => ({ place: i + 1, points: p })) };
+}
+
+function scoringFor(variant: OpRulesVariant): OpRulesScoring {
+  switch (variant) {
+    case 'main_quiz':
+      /* Pontos köztes értéket helyezésenként nem ismerünk: csak az 1. hely (100) és az utolsó (50) szerepel. */
+      return {
+        badges: [
+          { icon: 'sym_r_bolt', label: 'Gyors' },
+          { icon: 'sym_r_check_circle', label: 'Pontos' },
+          { icon: 'sym_r_groups', label: 'Többen jól' },
+          { icon: 'sym_r_trending_down', label: 'Utolsó', value: '50' },
+        ],
+        podium: podium('Forduló végén', [100]),
+        tieNote: true,
+      };
+    case 'duel':
+      return {
+        badges: [
+          { icon: 'sym_r_bolt', label: 'Leggyorsabb' },
+          { icon: 'sym_r_check_circle', label: 'Csak helyes' },
+        ],
+        podium: podium('Minden kérdés után', [20, 10, 5]),
+        tieNote: true,
+      };
+    case 'fast_5':
+      return {
+        badges: [{ icon: 'sym_r_bolt', label: 'Leggyorsabb helyes' }],
+        podium: podium('Forduló végén', [50, 40, 30, 20, 10]),
+        tieNote: true,
+      };
+    case 'mozaik':
+      return {
+        badges: [
+          { icon: 'sym_r_check_circle', label: 'Helyes', value: '+10' },
+          { icon: 'sym_r_cancel', label: 'Téves', value: 'Kiesik' },
+        ],
+      };
+    case 'karaoke':
+      return { badges: [{ icon: 'sym_r_star', label: 'Pro', value: '+20' }] };
+    default:
+      return { badges: [{ icon: 'sym_r_scoreboard', label: 'Kézi pont' }] };
   }
-  if (variant === 'duel') {
-    const count = positive(ctx.questionCount);
-    return {
-      heading,
-      icon: ICON_FLOW,
-      lines: compact([
-        'Megjelenik a kérdés, és azonnal indul az idő.',
-        'Válaszoltok a telefonon: a leggyorsabb helyes válaszok számítanak.',
-        'Minden kérdés után azonnal kiosztjuk a pontokat: 20 / 10 / 5.',
-        count
-          ? `A kérdések a Párbaj végéig követik egymást (összesen ${count}).`
-          : 'A kérdések a Párbaj végéig követik egymást.',
-      ]),
-    };
+}
+
+function flowFor(variant: OpRulesVariant): OpRulesFlowStep[] {
+  switch (variant) {
+    case 'main_quiz':
+      return [
+        { icon: 'sym_r_casino', label: 'Téma' },
+        { icon: 'sym_r_help', label: 'Kérdés' },
+        { icon: 'sym_r_timer', label: 'Válasz' },
+        { icon: 'sym_r_check_circle', label: 'Megoldás' },
+        { icon: 'sym_r_emoji_events', label: 'Eredmény' },
+      ];
+    case 'duel':
+      return [
+        { icon: 'sym_r_help', label: 'Kérdés' },
+        { icon: 'sym_r_smartphone', label: 'Válasz' },
+        { icon: 'sym_r_bolt', label: 'Pont' },
+      ];
+    case 'fast_5':
+      return [
+        { icon: 'sym_r_help', label: 'Kérdés' },
+        { icon: 'sym_r_smartphone', label: 'Válasz' },
+        { icon: 'sym_r_emoji_events', label: 'Eredmény' },
+      ];
+    case 'mozaik':
+      return [
+        { icon: 'sym_r_assignment', label: 'Feladat' },
+        { icon: 'sym_r_smartphone', label: 'Tipp' },
+        { icon: 'sym_r_gavel', label: 'Döntés' },
+      ];
+    case 'karaoke':
+      return [
+        { icon: 'sym_r_assignment', label: 'Feladat' },
+        { icon: 'sym_r_mic', label: 'Előadás' },
+        { icon: 'sym_r_star', label: 'Pont' },
+      ];
+    default:
+      return [];
   }
-  if (variant === 'fast_5') {
-    const count = positive(ctx.questionCount);
-    return {
-      heading,
-      icon: ICON_FLOW,
-      lines: compact([
-        'Megjelenik a kérdés, és azonnal indul az idő.',
-        'Válaszoltok a telefonon: a leggyorsabb helyes válasz számít.',
-        count
-          ? `A kérdések a forduló végéig követik egymást (összesen ${count}).`
-          : 'A kérdések a forduló végéig követik egymást.',
-        'A forduló végén helyezés szerint jár a pont: 50 / 40 / 30 / 20 / 10.',
-      ]),
-    };
-  }
-  if (variant === 'mozaik') {
-    return {
-      heading,
-      icon: ICON_FLOW,
-      lines: [
-        'Megjelenik a feladat a nagy képernyőn.',
-        'Aki úgy érzi, tudja, a telefonján tippel.',
-        'A kvízmester eldönti, hogy a tipp jó-e, és pontot ad.',
-        'Téves tipp után a csapat kiesik, a többiek folytathatják.',
-      ],
-    };
-  }
-  if (variant === 'karaoke') {
-    return {
-      heading,
-      icon: ICON_FLOW,
-      lines: [
-        'A feladat a nagy képernyőn jelenik meg.',
-        'A kvízmester vezeti a játékot, és figyeli az előadást.',
-        'A kvízmester a teljesítmény alapján pontot ad.',
-      ],
-    };
-  }
-  return {
-    heading,
-    icon: ICON_FLOW,
-    lines: [
-      'A kvízmester vezeti a játékot, és közben jelzi, mi a feladat.',
-      'A kvízmester dönti el, ki mennyi pontot kap.',
-      'A pontok bekerülnek az összesített állásba.',
-    ],
-  };
 }
 
 /**
- * A "Játékszabály" képernyő három oldala: Hogyan játszunk? / Hogyan pontozunk? / A forduló menete.
- * Ismeretlen fordulótípusnál általános (fő kvíz alapú) szabályt ad.
+ * A "Játékszabály" egyoldalas plakát: csempék (max 3) + pontsáv (jelvények / dobogó) + folyamat-ikonsor.
+ * Ismeretlen fordulótípusnál a fő kvíz plakátját adja.
  */
-export function buildOpRulesSections(ctx: OpRulesContext = {}): OpRulesContent {
+export function buildOpRulesPoster(ctx: OpRulesContext = {}): OpRulesPoster {
   const variant = resolveOpRulesVariant(ctx);
   return {
     title: 'Játékszabály',
     subtitle: subtitleFor(variant, ctx),
-    sections: [howToPlay(variant, ctx), howToScore(variant), flow(variant, ctx)],
+    variant,
+    tiles: tilesFor(variant, ctx),
+    scoring: scoringFor(variant),
+    flow: flowFor(variant),
   };
 }
