@@ -53,6 +53,20 @@
       :teams="lobbyTeams"
     />
 
+    <OpDisplayInterlude
+      v-else-if="command.face === 'interlude' && command.interlude"
+      :key="`interlude-${command.nonce}`"
+      :topic="command.interlude.topic"
+      :question-no="command.interlude.questionNo"
+      :round-question-count="command.interlude.roundQuestionCount"
+      :interlude-now="command.interlude.interludeNow"
+      :interlude-all-time="command.interlude.interludeAllTime"
+      :next-type-label="command.interlude.nextTypeLabel"
+      :show-correct="command.interlude.showCorrect"
+      :correct-answer-text="command.interlude.correctAnswerText"
+      :fastest-record-broken="command.interlude.fastestRecordBroken"
+    />
+
     <OpDisplayQuestion
       v-else-if="command.face === 'question'"
       :key="`${command.title}-${command.sortLabel}-${command.prompt}`"
@@ -221,6 +235,7 @@ import {
 } from 'src/services/signalrService';
 import { useAuthStore } from 'src/stores/auth';
 import { useOlimpubStore } from 'src/stores/olimpub';
+import OpDisplayInterlude from '../components/OpDisplayInterlude.vue';
 import OpDisplayQuestion from '../components/OpDisplayQuestion.vue';
 import OpDisplayRules from '../components/OpDisplayRules.vue';
 import OpJoinSplash from '../components/OpJoinSplash.vue';
@@ -593,6 +608,7 @@ function castKey(raw: unknown) {
 /** A ping nem viszi a teljes vetítést (csak face / óra): a tartalom a mentett `DisplayCast`-ban van. */
 function isThinCast(next: OpDisplayCommand | null) {
   if (!next) return false;
+  if (next.face === 'interlude') return !next.interlude;
   if (next.face === 'question') return !next.prompt;
   if (next.face === 'draw' || next.face === 'topics') return !next.topics.length;
   if (next.face === 'lobby') return !next.teams.length;
@@ -776,6 +792,12 @@ watch(
       command.value = { ...current, clockPhase: 'done', clockHold: false, clockLeftMs: 0, clockEndsAt: 0 };
       return;
     }
+    if (action === 'Op.ShowInterlude') {
+      const next = commandFromCast({ ...body, Face: 'interlude' });
+      if (next) apply(next);
+      else void resyncDisplay().catch(() => undefined);
+      return;
+    }
     if (action === 'Op.ShowLobby' || action === 'Op.ShowTopics' || action === 'Op.ShowDraw') {
       const face = action === 'Op.ShowLobby' ? 'lobby' : action === 'Op.ShowTopics' ? 'topics' : 'draw';
       const next = commandFromCast({ ...body, Face: face });
@@ -831,6 +853,14 @@ async function resyncDisplay() {
   /* A szerver `Screen` mezője dönti el, mi van kint. A lezárt kérdés `stopped` állapota nem jelenti azt, hogy a
      kérdés még kivetítve van: állás / lobby / sorsolás alatt a GET-ből nem épülhet vissza a kérdés. */
   const screen = String(live.Screen || '').trim().toLowerCase();
+  if (screen === 'interlude') {
+    const cast = game.displayCast;
+    const next = commandFromCast(cast || { Face: 'interlude' });
+    if (next) {
+      apply(next);
+      return;
+    }
+  }
   const questionOnScreen = screen === 'question' || screen === '';
   if (
     question &&
