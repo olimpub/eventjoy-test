@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { computed, onUnmounted, ref, shallowRef } from 'vue';
-import { fetchOpMascotsConfig } from './opApi';
+import { resolveOpMascotsConfig } from './opApi';
 import type {
   MascotClip,
   MascotManifest,
@@ -25,7 +25,7 @@ export function resolveMascotAssetUrl(
   relativePath: string
 ): string {
   const root = baseUrl.replace(/\/$/, '');
-  const path = relativePath.replace(/^kabalak\//, '').replace(/^\//, '');
+  const path = relativePath.replace(/^\//, '');
   const url = `${root}/${path}`;
   const sep = url.includes('?') ? '&' : '?';
   return `${url}${sep}v=${encodeURIComponent(assetVersion)}`;
@@ -45,7 +45,7 @@ function normalizeManifest(raw: unknown): MascotManifest | null {
 async function loadConfig(): Promise<OpMascotsConfig | null> {
   const fresh = sharedConfig && Date.now() - sharedConfigAt < MANIFEST_STALE_MS;
   if (fresh && sharedConfig) return sharedConfig;
-  const next = await fetchOpMascotsConfig();
+  const next = await resolveOpMascotsConfig();
   sharedConfig = next;
   sharedConfigAt = Date.now();
   return next;
@@ -182,22 +182,26 @@ export function useOpMascotPack() {
     return resolveMascotAssetUrl(sharedConfig.baseUrl, sharedManifest.assetVersion, fullPath);
   });
 
+  function markLoading() {
+    status.value = 'loading';
+    loadDone.value = 0;
+    loadTotal.value = 0;
+  }
+
   async function prefetchAllClips(nextManifestKey: string | null): Promise<void> {
     const gen = ++loadGen;
     revokeAllObjectUrls();
     blobByPath.value = new Map();
+    markLoading();
 
     const trimmed = String(nextManifestKey || '').trim();
-    loadDone.value = 0;
-    loadTotal.value = 0;
     if (!trimmed) {
       manifestKey.value = null;
-      status.value = 'ready';
+      status.value = 'error';
       return;
     }
 
     manifestKey.value = trimmed;
-    status.value = 'loading';
 
     try {
       const config = await loadConfig();
@@ -267,6 +271,7 @@ export function useOpMascotPack() {
     waitingBlobUrl,
     posterUrl,
     prefetchAllClips,
+    markLoading,
     getBlobUrl,
     setPosterFallback,
     resetPack,
