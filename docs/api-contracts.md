@@ -931,6 +931,62 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
 | `Op.ShowInterlude` | `{ "EventQuestionID": 456 }` — aliasok: `EventQuestionId`, `QuestionID`, `QuestionId`. Ha hiányzik, a szerver a legutóbbi `stopped` aktív `OP.tblEventQuestion` rekordot használja. `no_options` és extra játék (`tblRoundType.Code != 'main_quiz'` / `Kind: "extra"` / `ExtraQuestionID`) kérdéseknél tiszta no-op (nem vált képernyőt, nem küld pinget). Normál kvízkérdésnél párosított **NOW** (`OP.tblEventQuestion`) vs **ALL-TIME** (`OP.tblQuestion` + `SyncFlg = 0` esetén az aktuális EQ) statisztikákat és az emberi nyelven olvasható helyes választ (`CorrectAnswerText` + `ShowCorrect` JSON `boolean`, inline az interlude összefoglalóban, nem külön reveal képernyő) adja vissza (TV 4-box: találati %, leggyorsabb, 5 emoji mindkét oldalon, `NextTypeLabel` változatlan), majd `Screen = "interlude"`, `Face = "interlude"`, `DisplayCast` és vastag `Op.ShowInterlude` SignalR ping. |
 | `Op.CastDisplay` | vastag vetítési parancs mezői (`Face` + face-specifikus tartalom + óra/mozaik mezők: `ClockPhase`: `play`/`paused`/`read`/`done`, `ClockHold`/`Hold`, `ClockLeftMs`, `ClockTotalMs`, `RoundID`, `EventQuestionID`, `MosaicTipName`, `MosaicTipTeam`, `MosaicBlocked`, `MosaicOutTeamIds` JSON tömb). A teljes normalizált `Payload` kerül `DisplayCast.PayloadJson`-ba és a SignalR pingbe is (gyökér + `Payload`, extra strip nélkül). Óra-only frissítésnél (`Face = "question"`, `Prompt`/`Rows`/`Teams`/`Topics`/`Title` nélkül) csak az óra/mozaik mezők mennek ki. `Face = "interlude"` is elfogadott (`Op.ShowInterlude` kanonikus sémája). **`Face = "results"` NEM futtat `spGetLeaderboard` / `tblDisplayBoard` `MERGE`-et** (a `MERGE` kizárólag `Op.ShowLeaderboard`-nál fut). |
 | `Op.AdjustTeam` | a kvízmester színpad által küldött csapat-korrekció |
+| `Op.ResetEvent` | `{ "Confirm": "RESET" }` — QM / Szervező jogosultság (`RoleTypeID IN (1, 2)` vagy `RoleID = 7`), **case-sensitive** pontos `"RESET"` kötelező (`ExpectedStateVersion` nem kell). Egy tranzakcióban alaphelyzetbe állítja az esemény teljes OP játékállapotát és lekapcsolja az összes játékos + kijelző kapcsolatot (részletes séma lent). |
+
+**`Op.ResetEvent` (`POST /api/op/game/change`) — teljes OlimPub esemény visszaállítása:**
+
+- **Jogosultság:** csak kvízmester / szervező (`RoleTypeID IN (1, 2)` vagy `RoleID = 7`), ugyanaz a jogosultsági út mint más `Op.*` QM vezérlők.
+- **Validáció:** `Payload.Confirm` pontosan `"RESET"` (case-sensitive). Eltérés vagy hiány esetén `HTTP 400 BadRequest` (`{ "ReturnValue": -1, "ReturnDescription": "..." }`), semmi nem törlődik és `StateVersion` nem nő. `ExpectedStateVersion` nem szükséges.
+- **Request:**
+
+```json
+{
+  "EventID": 40,
+  "Action": "Op.ResetEvent",
+  "Payload": {
+    "Confirm": "RESET"
+  }
+}
+```
+
+- **Response (`HTTP 200 OK`):**
+
+```json
+{
+  "ReturnValue": 1,
+  "ReturnDescription": "Az esemény alaphelyzetbe állítva.",
+  "EventID": 40,
+  "StateVersion": 15,
+  "Counts": {
+    "Rounds": 5,
+    "Answers": 120,
+    "Scores": 48,
+    "TeamMembersCleared": 18,
+    "TeamsDeleted": 0,
+    "ConnectionsDropped": 20
+  },
+  "Result2": {
+    "EventID": 40,
+    "StateVersion": 15,
+    "Counts": {
+      "Rounds": 5,
+      "Answers": 120,
+      "Scores": 48,
+      "TeamMembersCleared": 18,
+      "TeamsDeleted": 0,
+      "ConnectionsDropped": 20
+    }
+  }
+}
+```
+
+- **Mit állít vissza / töröl (kizárólag az adott `EventID` OP adatai, egy tranzakcióban):**
+  - Minden forduló (`OP.spResetRoundData` — kvíz + extra játékok): `OP.tblAnswerItem`, `OP.tblAnswer`, `OP.tblQuestionScore`, `OP.tblShadowScore`, `OP.tblRoundScore`, `OP.tblShadowRoundScore`, `OP.tblEventQuestionRecap`, `OP.tblQuestionReaction`, `OP.tblQuestionReactionLog` törlése; `OP.tblPenalty` minden aktív sor inaktiválása (`ActiveFlg = 0`); `OP.tblEventQuestion` státusz `pending`, óra/mozaik mezők NULL, EQ statisztikák `0`, `SyncFlg = 0`; `OP.tblRound` `RoundStatusID = pending`, `FocusedEventQuestionID = NULL`. (`Counts.Scores` = törölt score sorok + inaktivált `tblPenalty` sorok száma.)
+  - Esemény-szintű OP állapot: `OP.tblEventSettings` (`Screen = "idle"`, `PlayerFace = "idle"`, `ScreenJson = NULL`, `AnswerStartedAtUtc = NULL`, `StateVersion = StateVersion + 1`; a konfigurációs oszlopok `DeskCountHint`, `MaxTeamSize`, `PlannedDurationMin`, `ShadowAwardFlg`, `CurrentFlg` megmaradnak), `OP.DisplayCast` törlése, `OP.tblDisplayBoard` törlése, `OP.tblBonusProof` törlése.
+  - Csapatok / játékosok: az `OP.tblTeam` fix kabala-csapat sorok **megmaradnak** (`TeamsDeleted: 0`), minden csapattag kikerül (`OP.tblTeamMember` `ActiveFlg = 0`, `LastSeenUtc = NULL`).
+  - Kapcsolatok: `OP.tblClientConnection` összes `gamer` + `display` kapcsolat törlése, `PTA.tblEventDisplayToken` (`Module = 'op'`) `TokenActiveFlg = 0`, `OP.tblDisplayToken` `ActiveFlg = 0`; SQL siker után a Function lezárja a SignalR kapcsolatokat (`event_{EventID}_gamer` és `event_{EventID}_display`, `reason=EventReset`) és invalidálja a connections cache-t.
+  - SignalR: `Op.EventReset` (mind a 4 OP csoport: `_gamer`, `_gamemaster`, `_organizer`, `_display`) + `Op.ConnectionsChanged` (`_gamemaster`, `_organizer`, throttle nélkül).
+- **Mit NEM érint:** `EJ.tblEventUser`, jegyek, számlák, Stripe, `OP.tblQuestion` all-time statisztikák, `OP.tblQuestionStatsSeedBackup`, törzsadatok (`OP.tblKabala*`, `OP.tblTopic`, `OP.tblQuestion*`), esemény beállítások (`OP.tblEventSettingTopic`, `OP.tblEventSettingKabala`, `OP.tblMedia`, `OP.tblTeam` fix kabala sorok, fordulók/kérdéssor struktúrája), más események adatai, `AP.*` (Afterparty) táblák.
 
 **Kivetítő (`Show*` és `CastDisplay`) `POST /api/op/game/change` request body példák:**
 
@@ -2925,6 +2981,7 @@ Minden `Op.*` ping az olimpub store `notePing` függvényébe megy. Közös mez�
 | `Op.NextQuestion` | `EventQuestionID` (ugyanaz a csoportfüggő opciókeverés, mint `Op.StartQuestion`) |
 | `Op.CloseRound` | `RoundID` |
 | `Op.ResetRound` | `RoundID` |
+| `Op.EventReset` | Teljes esemény-visszaállítás (`Op.ResetEvent` akció után). Célcsoportok: `_gamer`, `_gamemaster`, `_organizer`, `_display` (kiegészítve `Op.ConnectionsChanged` pinggel `_gamemaster` és `_organizer` felé). Payload: `{ "Action": "Op.EventReset", "EventID": 40, "StateVersion": 15, "Payload": { "EventID": 40, "StateVersion": 15 } }`. |
 | `Op.ResetExtra` | extra játék törlése |
 | `Op.PublishRound` | `RoundID` |
 | `Op.ShowLobby` | Kanonikus payload (gyökér + `Payload`): `Screen: "lobby"`, `Face: "lobby"`, `StateVersion`, `Teams[]`, opcionális `Next: { No, Total, TypeCode }` (ha a kérés `Payload.Next` vagy gyökér `Next` mezőben küldte; bemeneti aliasok: `next`, `no`, `total`, `typeCode`, `Type`, `type`). Mind a `ScreenJson`/`DisplayCast`, mind a SignalR ping gyökere és `Payload`-ja tartalmazza a `Next` objektumot. |
