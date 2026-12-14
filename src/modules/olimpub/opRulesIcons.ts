@@ -9,6 +9,7 @@ import {
   mdiCancel,
   mdiCellphone,
   mdiCheckCircle,
+  mdiCircleMedium,
   mdiClipboardText,
   mdiDice5,
   mdiDramaMasks,
@@ -64,5 +65,9 @@ const SYM_TO_MDI: Record<string, string> = {
 export function resolveOpRulesIcon(name: string): string {
   const key = name == null ? '' : String(name).trim();
   if (!key) return key;
-  return SYM_TO_MDI[key] ?? key;
+  const mapped = SYM_TO_MDI[key];
+  if (mapped) return mapped;
+  /* Ismeretlen `sym_r_*` név: semleges SVG pont, ne a ligatúra-szöveg (font nélkül nyers név látszana). */
+  if (key.startsWith('sym_r_') || key.startsWith('sym_')) return mdiCircleMedium;
+  return key;
 }
