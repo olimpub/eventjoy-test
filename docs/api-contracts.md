@@ -1986,6 +1986,7 @@ Közös kérés szerkezet:
 | `Ap.Skip` | DJ | `{ "SetlistItemId": 11, "AutoAdvance"?: false }` — `Locked = true` elem nem ugorható át. | `Ap.Setlist` |
 | `Ap.SetHoldLock` (alias: `Ap.Hold`, `Ap.Lock`, `Ap.HoldLock`) | DJ | `{ "SetlistItemId": 11, "Hold"?: true\|false, "Locked"?: true\|false }` — `Hold: true` → `Held`, `Hold: false` → `Queued` (csak `Queued`/`Held` elemre). | `Ap.Setlist` |
 | `Ap.DeleteSetlistItem` | DJ | `{ "SetlistItemId": 11 }` — `Playing` vagy `Locked = true` elem nem törölhető. | `Ap.Setlist` |
+| `Ap.ClearSetlist` | DJ | `{}` — törli a nyitott szesszió összes `AP.SetlistItems` sorát (minden státusz, beleértve a `Playing`, `Locked`, `Played`, `Skipped` tételeket is); a kapcsolódó `AP.Wishes.ResolvedSetlistItemId` mezőket `NULL`-ra állítja (a kívánságok megmaradnak, `AP.TrackReactions` `ON DELETE CASCADE`). Visszatérés: `{ SessionId, StateVersion, DeletedCount }`. | `Ap.Setlist` |
 | `Ap.AcceptWish` | DJ | `{ "WishId": 42, "TrackId"?: 5, "AutoResolve"?: true, "SortOrder"?: 3, "Title"?: "...", "Artist"?: "...", "LocalFilePath"?: "...", "Locked"?: false }` — elfogadja a `Pending` kívánságot és felveszi a setlistbe (`AcceptedFromWishId = WishId`). Explicit `TrackId` esetén a régi út változatlan. `TrackId` nélkül (`AutoResolve` alapértelmezett `true`): **(a)** katalógus-egyezés (`CatalogTrackId` vagy normalizált kulcs) + `MediaBlobUrl` → `SourceType: "Local"`, `LocalFilePath: <MediaBlobUrl>` (`AddCatalogToSetlist` logika); **(b)** különben `AP.Tracks` új sor `SourceType: "YouTube"`, `YouTubeVideoId: null`, `AudioSearchQuery: "{Artist} - {Title}"` (vagy csak `Title`), `LocalFilePath: null` a `ytsearch1:` audio workernek. | `Ap.Wish` + `Ap.Setlist` |
 | `Ap.RejectWish` | DJ | `{ "WishId": 42 }` — `Pending` → `Rejected`. | `Ap.Wish` |
 | `Ap.SetReaction` | Közönség (tag vagy AP vendég) | `{ "SetlistItemId": 10, "Value": "Like" \| "Dislike" \| null \| "Clear" }` — felhasználónként/eszközönként egy reakció; váltás felülírja az előzőt, `null`/`"Clear"` törli. Csak `Session.Status === "Active"` és `AllowReactions === true` esetén. | `Ap.Reaction` |
@@ -2343,6 +2344,44 @@ Response (`Ap.AddCatalogToSetlist`, `200 OK`):
 ```
 
 Megjegyzés: ha az `AP.CatalogTracks.MediaBlobUrl` mező ki van töltve, a backend kihagyja a YouTube Data API hívást és `SourceType: "Local"`, `LocalFilePath: <MediaBlobUrl>` értékkel veszi fel a számot. Ha `MediaBlobUrl` üres és `Payload.YouTubeVideoId` nincs megadva, a backend `ApYouTubeApiKey` (fallback: `YouTubeApiKey`) segítségével keres (ha a katalógus `YouTubeVideoId` cache üres), és találatnál visszaírja az `AP.CatalogTracks.YouTubeVideoId` oszlopba. Ha egyik sem elérhető, hiba nélkül `"SourceType": "Text"`, `"LocalFilePath": null`, `"MediaBlobUrl": null`, `"YouTubeVideoId": null` készül.
+
+10) `Ap.ClearSetlist` *(DJ — `200 OK`, SignalR `Ap.Setlist`)*:
+
+Request:
+
+```json
+{
+  "EventID": 40,
+  "Action": "Ap.ClearSetlist",
+  "Payload": {}
+}
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "ReturnValue": 1,
+  "ReturnDescription": "Setlist kiürítve.",
+  "Result1": [{ "ReturnValue": 1, "ReturnDescription": "Setlist kiürítve." }],
+  "Result2": {
+    "SessionId": 1,
+    "StateVersion": 21,
+    "DeletedCount": 12
+  }
+}
+```
+
+Response (`400 Bad Request` — nincs nyitott szesszió):
+
+```json
+{
+  "ReturnValue": -1,
+  "ReturnDescription": "Nincs nyitott afterparty szesszió.",
+  "Result1": [{ "ReturnValue": -1, "ReturnDescription": "Nincs nyitott afterparty szesszió." }],
+  "Result2": null
+}
+```
 
 ### Support tickets
 
@@ -2926,7 +2965,7 @@ Az Afterparty modul az Azure Service Bus (`channel = "signalr"`) → `SignalRRou
 | Event | Célcsoportok | Mikor megy ki | Kliens frissítési szabály |
 |---|---|---|---|
 | `Ap.State` | `_gamemaster`, `_participant`, `_display` | `Ap.EnsureSession`, `Ap.UpdateSettings`, `Ap.SetStatus` | `Session` objektum cseréje + `StateVersion` frissítése. |
-| `Ap.Setlist` | `_gamemaster`, `_participant`, `_display` | `Ap.AddTrackToSetlist`, `Ap.AddPoolToSetlist`, `Ap.AddCatalogToSetlist`, `Ap.ReorderSetlist`, `Ap.SetPlaying`, `Ap.MarkPlayed`, `Ap.Skip`, `Ap.SetHoldLock`, `Ap.DeleteSetlistItem`, `Ap.AcceptWish`, `Ap.SetStatus(Ended)` | `NowPlaying`, `NextUp`, `Setlist[]`, `RecentlyPlayed[]` cseréje; a kliens a helyi `MyReaction` / `MyWishVote` térképét megőrzi `SetlistItem.Id` alapján! `LocalFilePath` kizárólag `_gamemaster`-ben van kitöltve (`_participant` és `_display` esetén `null`). |
+| `Ap.Setlist` | `_gamemaster`, `_participant`, `_display` | `Ap.AddTrackToSetlist`, `Ap.AddPoolToSetlist`, `Ap.AddCatalogToSetlist`, `Ap.ReorderSetlist`, `Ap.SetPlaying`, `Ap.MarkPlayed`, `Ap.Skip`, `Ap.SetHoldLock`, `Ap.DeleteSetlistItem`, `Ap.ClearSetlist`, `Ap.AcceptWish`, `Ap.SetStatus(Ended)` | `NowPlaying`, `NextUp`, `Setlist[]`, `RecentlyPlayed[]` cseréje; a kliens a helyi `MyReaction` / `MyWishVote` térképét megőrzi `SetlistItem.Id` alapján! `LocalFilePath` kizárólag `_gamemaster`-ben van kitöltve (`_participant` és `_display` esetén `null`). |
 | `Ap.Wish` | `_gamemaster`, `_participant`, `_display` | `Ap.SubmitWish`, `Ap.SetWishVote`, `Ap.ToggleWishVote`, `Ap.AcceptWish`, `Ap.RejectWish` | `Wish` sor upsert/eltávolítása `Id` alapján (`ChangeType`: `"Created"` \| `"Voted"` \| `"Accepted"` \| `"Rejected"`), majd újrarendezés `Score DESC, CreatedAt ASC, Id ASC` szerint. A kliens a saját `MyVote` (`"Like"` \| `"Dislike"` \| `null`) értékét megőrzi (és saját `Ap.SetWishVote`/`Ap.ToggleWishVote` HTTP válaszából frissíti). |
 | `Ap.Reaction` | `_gamemaster`, `_participant`, `_display` | `Ap.SetReaction` | Az érintett `SetlistItemId` (`NowPlaying` / `NextUp` / `Setlist[]` / `RecentlyPlayed[]`) `LikeCount` és `DislikeCount` mezőjének helyben frissítése. |
 
@@ -3120,6 +3159,22 @@ Az Afterparty modul az Azure Service Bus (`channel = "signalr"`) → `SignalRRou
       "WishVoteCount": null
     }
   ],
+  "RecentlyPlayed": []
+}
+```
+
+6) `Ap.Setlist` (`Ap.ClearSetlist` kiváltásakor — üres setlist, explicit `null` kulcsokkal minden célcsoportban):
+
+```json
+{
+  "Action": "Ap.ClearSetlist",
+  "EventID": 40,
+  "SessionId": 1,
+  "StateVersion": 21,
+  "ChangedSetlistItemId": null,
+  "NowPlaying": null,
+  "NextUp": null,
+  "Setlist": [],
   "RecentlyPlayed": []
 }
 ```

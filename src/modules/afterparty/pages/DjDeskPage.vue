@@ -131,8 +131,10 @@
             :rows="rows"
             :busy="busy"
             :refreshing="reloading"
+            :can-clear="setlistClearable"
             @add="openAddDialog"
             @refresh="manualRefresh"
+            @clear="requestClearSetlist"
             @play="playRow"
             @skip="skipRow"
             @hold="holdRow"
@@ -163,6 +165,18 @@
 
     <ApAddTrackDialog v-model="addOpen" @catalog-added="warmCatalogPlaybackHintIfNeeded" />
     <ApDeskSettings v-model="settingsOpen" :value="settings" :busy="busy" @save="saveSettings" />
+
+    <AppConfirmDialog
+      :model-value="clearSetlistConfirm"
+      variant="danger"
+      icon="sym_r_delete_sweep"
+      title="Setlist törlése"
+      message="Biztosan törölni szeretnéd a teljes setlistet? Az előzmények is törlődnek. Ez nem visszavonható."
+      ok-label="Törlés"
+      :busy="busy"
+      @update:model-value="(open: boolean) => { if (!open) clearSetlistConfirm = false; }"
+      @confirm="confirmClearSetlist"
+    />
   </div>
 </template>
 
@@ -181,6 +195,7 @@ import {
   reorderSkippingLocked,
 } from 'src/modules/afterparty/apState';
 import { decodeDisplayText } from 'src/utils/appVersions';
+import AppConfirmDialog from 'src/components/ui/AppConfirmDialog.vue';
 import ApAddTrackDialog from 'src/modules/afterparty/components/ApAddTrackDialog.vue';
 import ApDeskSettings from 'src/modules/afterparty/components/ApDeskSettings.vue';
 import ApMixerConsole from 'src/modules/afterparty/components/ApMixerConsole.vue';
@@ -269,6 +284,10 @@ const settings = reactive<ApDeskSettingsValue>({
 });
 
 const rows = computed(() => store.setlist.slice().sort((a, b) => a.SortOrder - b.SortOrder));
+const setlistClearable = computed(
+  () => !!(store.nowPlaying || store.setlist.length || store.recentlyPlayed.length)
+);
+const clearSetlistConfirm = ref(false);
 const nextQueued = computed(() => rows.value.find((item) => item.Status === 'Queued') ?? null);
 const spotifyNeeded = computed(() =>
   rows.value.some(
@@ -803,6 +822,27 @@ async function lockRow(item: ApSetlistItem) {
 async function deleteRow(item: ApSetlistItem) {
   await guard(async () => {
     await store.change('Ap.DeleteSetlistItem', { SetlistItemId: item.Id });
+  });
+}
+
+function requestClearSetlist() {
+  if (!setlistClearable.value || busy.value || reloading.value) return;
+  clearSetlistConfirm.value = true;
+}
+
+async function confirmClearSetlist() {
+  clearSetlistConfirm.value = false;
+  followDeck.value = false;
+  stopDeck();
+  await guard(async () => {
+    await store.clearSetlist();
+    Notify.create({
+      message: 'Setlist és előzmények törölve.',
+      color: 'dark',
+      textColor: 'green-4',
+      position: 'top',
+      timeout: 2200,
+    });
   });
 }
 
