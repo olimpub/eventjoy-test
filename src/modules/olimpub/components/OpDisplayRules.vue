@@ -344,6 +344,7 @@ function placeClass(place: number): string {
   display: inline-flex;
   align-items: center;
   gap: 0.55em;
+  font-size: 3vw;
   font-size: clamp(24px, min(3vw, 5.4vh), 54px);
   font-weight: 900;
   letter-spacing: 0.06em;
@@ -368,15 +369,23 @@ function placeClass(place: number): string {
   font-size: 1.05em;
 }
 
-.op-rules :deep(.q-icon svg) {
-  fill: currentColor;
+/*
+ * Inline SVG ikonok: explicit méret (a Quasar alap `.q-icon` szabályától függetlenül), hogy semmilyen
+ * böngészőben ne nőhessenek meg. Szándékosan nincs `:has()` / modern szelektor: a régi TV böngészők
+ * érvénytelen szelektornál az egész szabályt eldobják.
+ */
+.op-rules :deep(.q-icon) {
+  width: 1em;
+  height: 1em;
+  line-height: 1;
+  overflow: hidden;
 }
 
-/* Ismeretlen sym_r tartalék: ne villanjon a ligatúra-szöveg. */
-.op-rules :deep(.q-icon:not(:has(svg))) {
-  overflow: hidden;
-  width: 1em;
-  text-indent: -9999px;
+.op-rules :deep(.q-icon svg) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
 }
 
 .op-rules__kicker-text {
@@ -390,6 +399,7 @@ function placeClass(place: number): string {
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
+  font-size: 2.4vw;
   font-size: clamp(20px, min(2.4vw, 4.4vh), 44px);
   font-weight: 800;
   text-align: right;
@@ -449,6 +459,7 @@ function placeClass(place: number): string {
   flex: 0 1 auto;
   display: grid;
   place-items: center;
+  font-size: 6.4vw;
   font-size: clamp(44px, min(6.4vw, 11vh), 130px);
   line-height: 1;
   color: var(--op-rules-accent);
@@ -460,6 +471,7 @@ function placeClass(place: number): string {
 }
 
 .op-rules__tile-value {
+  font-size: 6.6vw;
   font-size: clamp(44px, min(6.6vw, 12vh), 140px);
   font-weight: 900;
   line-height: 1;
@@ -471,6 +483,7 @@ function placeClass(place: number): string {
 
 .op-rules__tile-label {
   max-width: 100%;
+  font-size: 2.5vw;
   font-size: clamp(20px, min(2.5vw, 4.4vh), 48px);
   font-weight: 800;
   line-height: 1.1;
@@ -516,6 +529,7 @@ function placeClass(place: number): string {
   align-items: center;
   gap: 0.5em;
   padding: 0.35em 0.9em 0.35em 0.45em;
+  font-size: 2.1vw;
   font-size: clamp(18px, min(2.1vw, 3.9vh), 40px);
   border-radius: 999px;
   background: var(--op-rules-accent-soft);
@@ -565,6 +579,7 @@ function placeClass(place: number): string {
   display: inline-flex;
   align-items: center;
   gap: 0.4em;
+  font-size: 1.8vw;
   font-size: clamp(16px, min(1.8vw, 3.2vh), 32px);
   font-weight: 900;
   letter-spacing: 0.05em;
@@ -586,6 +601,7 @@ function placeClass(place: number): string {
   align-items: center;
   gap: 0.45em;
   padding: 0.25em 0.8em 0.25em 0.3em;
+  font-size: 3vw;
   font-size: clamp(22px, min(3vw, 5.6vh), 60px);
   border-radius: 999px;
   background: rgba(255, 246, 232, 0.07);
@@ -642,6 +658,7 @@ function placeClass(place: number): string {
   align-self: center;
   width: 1.7em;
   height: 1.7em;
+  font-size: 3vw;
   font-size: clamp(22px, min(3vw, 5.6vh), 60px);
   border-radius: 50%;
   color: var(--op-rules-accent);
@@ -673,6 +690,7 @@ function placeClass(place: number): string {
   justify-content: center;
   flex-wrap: wrap;
   gap: clamp(8px, 1vw, 20px);
+  font-size: 2vw;
   font-size: clamp(18px, min(2vw, 3.6vh), 38px);
   color: var(--op-muted, #c4b8a0);
   animation: op-rules-in 0.22s ease-out 0.08s both;
