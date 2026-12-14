@@ -19,6 +19,8 @@ export interface OpCatalogItem {
   ImageUrl: string | null;
   FullUrl: string | null;
   ActiveFlg: boolean;
+  /** CDN manifest `mascots[].id`, pl. `07_Panda`; kitöltés előtt null. */
+  ManifestKey: string | null;
 }
 
 export interface OpEventSettings {
@@ -163,12 +165,18 @@ export function normalizeOpCatalog(rows: unknown[]): OpCatalogItem[] {
     const id = nullableNumericId(row.id ?? row.ID ?? row.Id ?? row.KabalaID ?? row.TopicID);
     if (id == null || seen.has(id)) continue;
     seen.add(id);
+    const manifestRaw = row.ManifestKey ?? row.manifestKey;
+    const ManifestKey =
+      manifestRaw == null || manifestRaw === ''
+        ? null
+        : String(manifestRaw).trim() || null;
     list.push({
       id,
       Name: String(row.Name ?? row.name ?? row.TopicName ?? row.KabalaName ?? '').trim() || `Elem ${id}`,
       ImageUrl: kabalaProfileUrl(row),
       FullUrl: kabalaAssetUrl(row, 'full') || kabalaProfileUrl(row),
       ActiveFlg: row.ActiveFlg == null && row.activeFlg == null ? true : isTruthyFlag(row.ActiveFlg ?? row.activeFlg),
+      ManifestKey,
     });
   }
   return list.filter((row) => row.ActiveFlg);

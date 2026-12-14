@@ -1,5 +1,14 @@
 <template>
   <section class="op-break">
+    <div v-if="poster" class="op-break__mascot-wrap">
+      <div class="op-break__mascot-card">
+        <OpMascotVideo
+          :src="showVideo ? videoSrc : null"
+          :poster="poster"
+          :loop="true"
+        />
+      </div>
+    </div>
     <p class="op-break__kicker">{{ topic || 'Forduló' }}</p>
     <h1>Következő kérdés</h1>
     <p v-if="position && total" class="op-break__count">
@@ -14,15 +23,42 @@
 </template>
 
 <script setup lang="ts">
-withDefaults(
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import OpMascotVideo from './OpMascotVideo.vue';
+
+const props = withDefaults(
   defineProps<{
     typeLabel: string;
     remaining: number;
     position?: number | null;
     total?: number | null;
     topic?: string;
+    videoSrc?: string | null;
+    poster?: string;
+    videoEnabled?: boolean;
   }>(),
-  { topic: '', position: null, total: null }
+  { topic: '', position: null, total: null, videoSrc: null, poster: '', videoEnabled: false }
+);
+
+const reduceMotion = ref(false);
+let motionQuery: MediaQueryList | null = null;
+
+function syncMotion() {
+  reduceMotion.value = Boolean(motionQuery?.matches);
+}
+
+onMounted(() => {
+  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  syncMotion();
+  motionQuery.addEventListener('change', syncMotion);
+});
+
+onUnmounted(() => {
+  motionQuery?.removeEventListener('change', syncMotion);
+});
+
+const showVideo = computed(
+  () => Boolean(props.videoEnabled && props.videoSrc && !reduceMotion.value)
 );
 </script>
 
@@ -37,6 +73,22 @@ withDefaults(
   padding: 24px 20px 80px;
   text-align: center;
   color: #fff8f2;
+}
+
+.op-break__mascot-wrap {
+  width: min(44vw, 200px);
+  margin: 0 0 8px;
+}
+
+.op-break__mascot-card {
+  aspect-ratio: 9 / 16;
+  width: 100%;
+  border-radius: 20px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow:
+    0 12px 40px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
 .op-break__kicker {
@@ -95,4 +147,5 @@ withDefaults(
   font-weight: 800;
   color: #7dd3fc;
 }
+
 </style>

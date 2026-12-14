@@ -18,6 +18,11 @@ export const OP_REACT_GLYPHS = {
   poop: '💩',
 } as const;
 
+/** Verdict alatti emojik: összes kattintás / kérdés (több ugyanarra is mehet). */
+export const OP_REACT_MAX_TAPS_PER_QUESTION = 8;
+/** Dupla-tap és szerver terhelés ellen (ms). */
+export const OP_REACT_TAP_COOLDOWN_MS = 350;
+
 export type OpReactId = keyof typeof OP_REACT_GLYPHS;
 
 export function opReactGlyph(id: string): string {

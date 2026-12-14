@@ -1205,8 +1205,65 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
 | `topics` | `Face`, `Screen`, `StateVersion`, `Kind`, `Topics[]` (`RoundID`, `Title`/`Name`), opcionálisan `Title`, `Nonce` |
 | `draw` | `Face`, `Screen`, `StateVersion`, `Kind`, `Topics[]`, `WinnerRoundID`, `WinnerTitle`, opcionálisan `Title`, `Nonce` |
 | `interlude` | `Face`, `Screen`, `StateVersion`, `EventQuestionID`, `QuestionID`, `RoundID`, `SortIndex`, `QuestionNo`, `RoundQuestionCount`, `TopicName`, `TypeCode`, `TypeLabel`, `CorrectAnswerText`, `ShowCorrect`, `Now` (`SubmittedTotal`, `CorrectTotal`, `CorrectPct`, `FastestElapsedSec`, `FastestNickname`, `FastestTeamName`, `Fastest`, `Reactions: { Heart, Laugh, Fire, Sad, Poop }`, `ReactHeart..ReactPoop`), `AllTime` (ugyanaz a tükörséma), `AnsweredCount`, `CorrectCount`, `CorrectPct`, `RosterCount`, `FastestNickname`, `FastestTeamName`, `FastestElapsedMs`, `FastestElapsedSec`, `Fastest`, `GlobalCorrectPct`, `Global`, `NextEventQuestionID`, `NextTypeCode`, `NextTypeLabel`, `Next`, `Reactions[]`, `TopReaction`, `ComputedAtUtc` |
-| `rules` | `Face`, `Screen`, `StateVersion`, `Title`, `Subtitle`, `Sections[]` (`Heading`, `Lines[]` string sorok, opcionális `Icon`), `Step`, `StepCount`, `Nonce` — a szöveges játékszabály / pontozás / fordulómenet tartalmat a QM kliens állítja össze és `Op.CastDisplay` `Payload`-ként küldi; a szerver nem validálja a mezőket, a teljes objektum mentésre és SignalR-ba kerül. |
+| `rules` | Egyoldalas ikonos plakát: `Face`, `StateVersion`, `Nonce`, `Title`, `Subtitle`, `Variant`, `Tiles[]` (max 3), `Scoring`, opcionális `Flow[]` (max 6); `Screen` opcionális (QM kliens nem küldi). Elavult, de a TV tolerálja: `Sections[]`, `Step`, `StepCount`. Részletes séma és példa közvetlenül alább. |
 | `join` / `idle` | `Face`, `Screen`, `StateVersion`, opcionálisan `Title`, `Nonce` |
+
+**`Op.CastDisplay` — `Face: "rules"` (játékszabály plakát, OlimPub QM → kijelző):**
+
+A QM kliens egyoldalas, ikonos vetítési „plakátot” küldi (`Variant` és `Tiles` / `Scoring` / `Flow` alapján). A szerver a payloadot **opak** módon tárolja (`DisplayCast.PayloadJson`) és ugyanígy továbbítja SignalR-on; **nincs szerveroldali séma vagy whitelist** — ez kizárólag **kliens↔kijelző** szerződés. A kijelző **PascalCase** és **camelCase** aliasokat is elfogad.
+
+| Mező | Típus | Megjegyzés |
+|---|---|---|
+| `Face` | `"rules"` | kötelező |
+| `Screen` | string | opcionális; a QM kliens általában nem küldi |
+| `StateVersion` | number | változatlan |
+| `Nonce` | number | változatlan |
+| `Title` | string | pl. `"Játékszabály"` |
+| `Subtitle` | string | pl. `"Fő kvíz · Téma"` |
+| `Variant` | enum | `main_quiz` \| `duel` \| `fast_5` \| `mozaik` \| `karaoke` \| `manual` |
+| `Tiles` | tömb (max 3) | `{ Icon: string, Label: string, Value?: string }` — `Icon`: Material Symbols név (pl. `"sym_r_timer"`); `Label`: 2–3 szó; `Value`: opcionális nagy szám/szó (pl. `"30 mp"`) |
+| `Scoring` | objektum | `{ Badges[]: { Icon, Label, Value? }, Podium?: { Heading?: string, Places[]: { Place: number, Points: string \| number } }, TieNote?: boolean }` |
+| `Flow` | tömb (max 6), opcionális | `{ Icon: string, Label: string }` — vékony ikonsor a képernyő alján |
+
+**Elavult mezők** (a QM kliens már nem küldi; régi `DisplayCast` / cache állapotnál a TV még tolerálhatja): `Sections[]` (`Heading`, `Lines[]` string sorok, opcionális `Icon`), `Step`, `StepCount`.
+
+Példa `Payload` (request `POST /api/op/game/change` és SignalR gyökér / `Payload`):
+
+```json
+{
+  "Face": "rules",
+  "StateVersion": 7,
+  "Title": "Játékszabály",
+  "Subtitle": "Fő kvíz · Történelem",
+  "Variant": "main_quiz",
+  "Tiles": [
+    { "Icon": "sym_r_timer", "Label": "Válaszidő", "Value": "30 mp" },
+    { "Icon": "sym_r_groups", "Label": "Csapatmód", "Value": "Igen" },
+    { "Icon": "sym_r_lightbulb", "Label": "Tippek", "Value": "3" }
+  ],
+  "Scoring": {
+    "Badges": [
+      { "Icon": "sym_r_speed", "Label": "Sebesség", "Value": "+2" },
+      { "Icon": "sym_r_check_circle", "Label": "Helyes", "Value": "1" }
+    ],
+    "Podium": {
+      "Heading": "Pontok",
+      "Places": [
+        { "Place": 1, "Points": 3 },
+        { "Place": 2, "Points": 2 },
+        { "Place": 3, "Points": 1 }
+      ]
+    },
+    "TieNote": true
+  },
+  "Flow": [
+    { "Icon": "sym_r_play_arrow", "Label": "Indítás" },
+    { "Icon": "sym_r_quiz", "Label": "Kérdések" },
+    { "Icon": "sym_r_emoji_events", "Label": "Eredmény" }
+  ],
+  "Nonce": 1733900000000
+}
+```
 
 **`Op.SubmitAnswer` szerveroldali szabályok és válasz-séma:**
 
@@ -2875,7 +2932,7 @@ Minden `Op.*` ping az olimpub store `notePing` függvényébe megy. Közös mez�
 | `Op.ShowDraw` | Kanonikus payload (gyökér + `Payload`): `Screen: "draw"`, `Face: "draw"`, `Kind`, `WinnerRoundID`, `WinnerTitle`, `StateVersion`, `Topics[]` (bemeneti aliasok: `kind`, `topics`, `WinnerRoundId`, `winnerRoundId`, `winnerTitle`, `RoundId`, `roundId`). Hiányzó/üres nyertes esetén a szerver egyszer sorsol, elmenti `ScreenJson`/`DisplayCast`-ba, és minden kliens azonos `WinnerRoundID` + `WinnerTitle` párost kap (nincs kliensoldali `Math.random()` függőség). |
 | `Op.ShowInterlude` | Vastag kanonikus payload (mint `Op.CastDisplay`): gyökér + `Payload` — `Screen: "interlude"`, `Face: "interlude"`, `StateVersion`, `EventQuestionID`, `QuestionID`, `RoundID`, `SortIndex`, `QuestionNo`, `RoundQuestionCount`, `TopicName`, `TypeCode`, `TypeLabel`, `CorrectAnswerText` (`string \| null`), `ShowCorrect` (JSON `boolean`), párosított `Now` és `AllTime` objektumok (`SubmittedTotal`, `CorrectTotal`, `CorrectPct`, `FastestElapsedSec`, `FastestNickname`, `FastestTeamName`, `Fastest`, `Reactions: { Heart, Laugh, Fire, Sad, Poop }`, `ReactHeart..ReactPoop`), plusz lapos kompatibilitási mezők (`AnsweredCount`, `CorrectCount`, `CorrectPct`, `RosterCount`, `Fastest*`, `Global*`, `Next*`, `NextTypeLabel`, `Reactions[]`, `TopReaction`, `ComputedAtUtc`). `no_options` és extra játék kérdéseknél nem megy ki ping. Célcsoportok: `_gamer`, `_gamemaster`, `_organizer`, `_display`. |
 | `Op.ShowLeaderboard` | Vastag kanonikus payload (gyökér + `Payload`; gyökérben `State: "leaderboard"` is): `Screen: "results"`, `Face: "results"`, `Board`, `RoundID` (duplikált `RoundId` nélkül!), `ExtraGameId`, `Title` (ha a requestben szerepelt), `StateVersion`, `Rows[]` (`[{ Name, Team, Points, PreviousPoints, Place }]` sorrend szerint; `Team` a `shadow` boardnál a játékos kabala/csapatneve ha van, csapat-boardoknál `""`; `PreviousPoints` a `MERGE` utáni `tblDisplayBoard` érték). A `Rows[]` a `ScreenJson` és `DisplayCast.PayloadJson` mezőkbe is belekerül. Bemeneti aliasok: `board`, `RoundId`, `roundId`, `extraGameId`, `ExtraGameID`, `title`. **Kizárólag `Op.ShowLeaderboard` futtat `tblDisplayBoard` `MERGE`-et.** |
-| `Op.CastDisplay` | Vastag ping (GET nélkül renderelhető) — a teljes normalizált `DisplayCast.PayloadJson` objektum a gyökérben ÉS `Payload` alatt is (extra strip nélkül), kötelező meta mezőkkel kiegészítve (`Action`, `EventID`, `Face`, `Screen`, `StateVersion`) és régi aliasok duplikálása nélkül: `RoundID` (alias: `RoundId`, `roundId`), `EventQuestionID` (alias: `EventQuestionId`, `QuestionId`), `ClockPhase` (`play`/`paused`/`read`/`done`), `ClockHold`, `Hold`, `ClockLeftMs` (alias: `clockLeftMs`, `LeftMs`, `leftMs` — `LeftMs` duplikátum nem megy ki!), `ClockTotalMs`, `MosaicTipName` (alias: `mosaicTipName`, `TipName`, `tipName`, `Nickname`, `nickname`), `MosaicTipTeam` (alias: `mosaicTipTeam`, `TipTeam`, `tipTeam`, `TeamName`, `teamName`), `MosaicBlocked`, `MosaicOutTeamIds` (JSON tömb, nem string; alias: `mosaicOutTeamIds`), valamint a `Face`-hez tartozó teljes tartalom (`question`: `Prompt`, `Title`, `Type`, `Answers[]`, `Matches[]`, `Categories[]`, `MediaUrl`, `TimeSec`, `SortLabel`, `AnswerCount`, `RosterCount`, `ShowCorrect`, `Corrects[]`, `CorrectText`; `results`: `Board`, `Rows[]`, `Title`, `Reveal*`, `PodiumStep`; `lobby`: `Teams[]`, `Next`; `topics`/`draw`: `Kind`, `Topics[]`, `WinnerRoundID`, `WinnerTitle`; `join`/`idle`: `Face`/`Screen`/`Title`). Óra-only frissítésnél (`Face = "question"`, `Prompt`/`Rows`/`Teams`/`Topics`/`Title` nélkül) a clock/mozaik mezők mennek ki, a TV a meglévő commandra merge-el. **`Face = "results"` NEM futtat `tblDisplayBoard` `MERGE`-et** (csak `Op.ShowLeaderboard`). |
+| `Op.CastDisplay` | Vastag ping (GET nélkül renderelhető) — a teljes normalizált `DisplayCast.PayloadJson` objektum a gyökérben ÉS `Payload` alatt is (extra strip nélkül), kötelező meta mezőkkel kiegészítve (`Action`, `EventID`, `Face`, `Screen`, `StateVersion`) és régi aliasok duplikálása nélkül: `RoundID` (alias: `RoundId`, `roundId`), `EventQuestionID` (alias: `EventQuestionId`, `QuestionId`), `ClockPhase` (`play`/`paused`/`read`/`done`), `ClockHold`, `Hold`, `ClockLeftMs` (alias: `clockLeftMs`, `LeftMs`, `leftMs` — `LeftMs` duplikátum nem megy ki!), `ClockTotalMs`, `MosaicTipName` (alias: `mosaicTipName`, `TipName`, `tipName`, `Nickname`, `nickname`), `MosaicTipTeam` (alias: `mosaicTipTeam`, `TipTeam`, `tipTeam`, `TeamName`, `teamName`), `MosaicBlocked`, `MosaicOutTeamIds` (JSON tömb, nem string; alias: `mosaicOutTeamIds`), valamint a `Face`-hez tartozó teljes tartalom (`question`: `Prompt`, `Title`, `Type`, `Answers[]`, `Matches[]`, `Categories[]`, `MediaUrl`, `TimeSec`, `SortLabel`, `AnswerCount`, `RosterCount`, `ShowCorrect`, `Corrects[]`, `CorrectText`; `results`: `Board`, `Rows[]`, `Title`, `Reveal*`, `PodiumStep`; `lobby`: `Teams[]`, `Next`; `topics`/`draw`: `Kind`, `Topics[]`, `WinnerRoundID`, `WinnerTitle`; `rules`: `Title`, `Subtitle`, `Variant`, `Tiles[]`, `Scoring`, opcionális `Flow[]` — elavult tolerált: `Sections[]`, `Step`, `StepCount`; `join`/`idle`: `Face`/`Screen`/`Title`). Óra-only frissítésnél (`Face = "question"`, `Prompt`/`Rows`/`Teams`/`Topics`/`Title` nélkül) a clock/mozaik mezők mennek ki, a TV a meglévő commandra merge-el. **`Face = "results"` NEM futtat `tblDisplayBoard` `MERGE`-et** (csak `Op.ShowLeaderboard`). |
 | `Op.SubmitAnswer` | célcsoportok: `_gamemaster`, `_organizer`, `_display` (NEM megy `_gamer`-re). Payload: `{ "Action": "Op.SubmitAnswer", "EventID": 40, "EventQuestionID": 101, "StateVersion": 12, "AnswerCount": 5, "RosterCount": 24, "Payload": { "EventQuestionID": 101, "StateVersion": 12, "AnswerCount": 5, "RosterCount": 24 } }` — `Correct`, `Ratio` és választott opció nélkül. |
 | `Op.React` | célcsoportok: `_gamemaster`, `_organizer`, `_display` (NEM megy `_gamer`-re). Payload: `{ "Action": "Op.React", "EventID": 40, "Glyph": "👏", "StateVersion": 12, "Payload": { "Glyph": "👏", "StateVersion": 12 } }` (`Glyph`) |
 | `Op.Penalty` | büntetés ping |

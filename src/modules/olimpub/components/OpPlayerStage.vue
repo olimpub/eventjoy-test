@@ -49,19 +49,25 @@
       </div>
       <p>{{ verdictTitle }}</p>
       <small>{{ verdictHint }}</small>
-      <div v-if="showReacts" class="op-play__reacts">
-        <button
-          v-for="row in reacts"
-          :key="row.id"
-          type="button"
-          class="op-play__react"
-          :class="{ 'is-on': reaction === row.id, 'is-dim': reaction && reaction !== row.id }"
-          :disabled="!!reaction"
-          :aria-label="row.label"
-          @click="pickReact(row.id)"
-        >
-          {{ row.glyph }}
-        </button>
+      <div v-if="showReacts" class="op-play__reacts-wrap">
+        <p class="op-play__reacts-hint">
+          <template v-if="reactTapsLeft > 0">Reagálj — még {{ reactTapsLeft }}×</template>
+          <template v-else>Köszönjük!</template>
+        </p>
+        <div class="op-play__reacts">
+          <button
+            v-for="row in reacts"
+            :key="row.id"
+            type="button"
+            class="op-play__react"
+            :class="{ 'is-on': reaction === row.id, 'is-dim': reactTapsLeft <= 0 }"
+            :disabled="reactTapsLeft <= 0"
+            :aria-label="row.label"
+            @click="pickReact(row.id)"
+          >
+            {{ row.glyph }}
+          </button>
+        </div>
       </div>
     </section>
 
@@ -192,7 +198,13 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue';
-import { isNoOptionsType, normalizeOpTypeCode, opTypeLabel } from '../constants';
+import {
+  isNoOptionsType,
+  normalizeOpTypeCode,
+  OP_REACT_MAX_TAPS_PER_QUESTION,
+  OP_REACT_TAP_COOLDOWN_MS,
+  opTypeLabel,
+} from '../constants';
 import { matchOpFreetext } from '../freetextMatch';
 import type { OpQuestionPreviewModel } from '../opData';
 import olimpubWordmark from 'src/assets/brand/modules/olimpub/olimpub_logo_full_knockout.png';
@@ -253,7 +265,12 @@ const mixSeed = ref(Math.floor(Math.random() * 1e9) + 1);
 const intro = ref<'read' | null>(null);
 const verdict = ref<'ok' | 'bad' | null>(null);
 const reaction = ref<string | null>(null);
+const reactTapCount = ref(0);
 const reactArmed = ref(false);
+let lastReactTapAt = 0;
+const reactTapsLeft = computed(() =>
+  Math.max(0, OP_REACT_MAX_TAPS_PER_QUESTION - reactTapCount.value)
+);
 let introTimer: number | null = null;
 const locked = ref(false);
 const pickLeft = ref<number | null>(null);
@@ -464,7 +481,11 @@ watch(
 );
 
 function pickReact(id: string) {
-  if (reaction.value) return;
+  if (reactTapCount.value >= OP_REACT_MAX_TAPS_PER_QUESTION) return;
+  const now = Date.now();
+  if (now - lastReactTapAt < OP_REACT_TAP_COOLDOWN_MS) return;
+  lastReactTapAt = now;
+  reactTapCount.value += 1;
   reaction.value = id;
   emit('reacted', id);
 }
@@ -566,6 +587,8 @@ watch(
     locked.value = false;
     verdict.value = null;
     reaction.value = null;
+    reactTapCount.value = 0;
+    lastReactTapAt = 0;
     reactArmed.value = false;
     picked.value = [];
     pickLeft.value = null;
@@ -596,6 +619,8 @@ watch(
     locked.value = false;
     verdict.value = null;
     reaction.value = null;
+    reactTapCount.value = 0;
+    lastReactTapAt = 0;
     reactArmed.value = false;
     picked.value = [];
     pickLeft.value = null;
@@ -1103,12 +1128,25 @@ onUnmounted(stopIntro);
   color: rgba(255, 248, 242, 0.7);
 }
 
+.op-play__reacts-wrap {
+  margin-top: 22px;
+  z-index: 2;
+}
+
+.op-play__reacts-hint {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(255, 248, 242, 0.62);
+}
+
 .op-play__reacts {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  margin-top: 28px;
   z-index: 2;
 }
 

@@ -35,6 +35,7 @@ import {
   type OpTeam,
   type OpTeamMember,
 } from './opData';
+import type { OpMascotsConfig } from './mascotTypes';
 
 export interface OpMasterCatalog {
   kabalas: OpCatalogItem[];
@@ -811,4 +812,44 @@ export async function generateOpRound(body: {
   });
   throwIfApiFailed(response.data, 'A forduló generálása sikertelen.');
   return unwrapApiPayload(response.data);
+}
+
+function readMascotConfigField(row: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const val = row[key];
+    if (val == null || val === '') continue;
+    const text = String(val).trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+/** GET /op/mascots/config — 503 / hálózati hiba esetén `null` (statikus OP kép fallback). */
+export async function fetchOpMascotsConfig(): Promise<OpMascotsConfig | null> {
+  try {
+    const response = await api.get('/op/mascots/config', {
+      skipErrorNotify: true,
+      validateStatus: (code) => code === 200 || code === 503,
+    });
+    if (response.status === 503) return null;
+    const data = asRow(unwrapApiPayload(response.data));
+    if (!data) return null;
+    const baseUrl = readMascotConfigField(data, 'baseUrl', 'BaseUrl');
+    const manifestUrl = readMascotConfigField(data, 'manifestUrl', 'ManifestUrl');
+    const defaultManifestKey = readMascotConfigField(
+      data,
+      'defaultManifestKey',
+      'DefaultManifestKey',
+      'defaultMascotId',
+      'DefaultMascotId'
+    );
+    if (!baseUrl || !manifestUrl) return null;
+    return {
+      baseUrl,
+      manifestUrl,
+      defaultManifestKey: defaultManifestKey || '01_Zodrobi',
+    };
+  } catch {
+    return null;
+  }
 }

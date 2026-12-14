@@ -39,8 +39,6 @@
     @reveal-answer="onRevealAnswer(openItem)"
     @clock="onClock(openItem, $event)"
     :rules-active="Boolean(rulesState)"
-    :rules-step="rulesState?.step ?? 0"
-    :rules-count="rulesState?.count ?? OP_RULES_STEP_COUNT"
     @game-rules="(action, phase) => onGameRules(openItem, action, phase)"
     @close="emit('close')"
   />
@@ -323,9 +321,8 @@ import {
 } from '../opDisplayChannel';
 import { resolveOpMediaUrl } from '../opMediaCache';
 import {
-  buildOpRulesSections,
+  buildOpRulesPoster,
   inferOpExtraGameId,
-  OP_RULES_STEP_COUNT,
   type OpRulesContext,
 } from '../opRulesContent';
 import { buildQmCatalog, type QmCatalogItem } from '../qmCatalog';
@@ -1161,12 +1158,12 @@ let lastProjection: LastProjection | null = null;
 
 /** A kivetítőn épp a Játékszabály látszik (a QM vezérlősáv ebből él); `null` = nincs kint. */
 const rulesState = ref<{
-  step: number;
-  count: number;
   phase: string;
   prevFace: OpDisplayCommand['face'] | '';
   projection: LastProjection | null;
 } | null>(null);
+
+const lastPublishedCommand = ref<OpDisplayCommand | null>(null);
 
 function publish(partial: Partial<OpDisplayCommand>) {
   nonce += 1;
@@ -1183,6 +1180,7 @@ function publish(partial: Partial<OpDisplayCommand>) {
     sample: !fromLive.value,
     ...partial,
   };
+  lastPublishedCommand.value = command;
   if (!fromLive.value || !props.eventId) return;
   void castOpDisplay(props.eventId, commandToCastPayload(command)).catch(() => undefined);
 }
@@ -1272,6 +1270,16 @@ watch(
   },
   { immediate: true }
 );
+
+/** A kép gyakran csak ImageKey-ként jön; ha a cast hamarabb megy, mint a manifest, utólag pótoljuk ugyanazzal a nonce-szal. */
+watch(stageImageUrl, (url) => {
+  if (!url || !props.eventId || !fromLive.value) return;
+  const prev = lastPublishedCommand.value;
+  if (!prev || prev.face !== 'question' || prev.mediaUrl === url) return;
+  const patched: OpDisplayCommand = { ...prev, mediaUrl: url };
+  lastPublishedCommand.value = patched;
+  void castOpDisplay(props.eventId, commandToCastPayload(patched)).catch(() => undefined);
+});
 
 function lobbyTeamsCast(): OpDisplayLobbyTeam[] {
   if (!props.eventId) return [];
@@ -2046,41 +2054,31 @@ function rulesContextFor(row: CatalogItem): OpRulesContext {
   };
 }
 
-function castRules(row: CatalogItem, step: number, count: number) {
-  const content = buildOpRulesSections(rulesContextFor(row));
+/** A szabály-plakát egyszeri kivetítése (`Op.CastDisplay`); nincs lapozás, így újraküldés sincs. */
+function castRules(row: CatalogItem) {
+  const poster = buildOpRulesPoster(rulesContextFor(row));
   publish({
     face: 'rules',
     kind: row.kind,
-    title: content.title,
-    rulesTitle: content.title,
-    rulesSubtitle: content.subtitle,
-    rulesSections: content.sections,
-    rulesStep: step,
-    rulesStepCount: count,
+    title: poster.title,
+    rulesTitle: poster.title,
+    rulesSubtitle: poster.subtitle,
+    rulesVariant: poster.variant,
+    rulesTiles: poster.tiles,
+    rulesScoring: poster.scoring,
+    rulesFlow: poster.flow,
     sample: !fromLive.value,
   });
 }
 
 function openGameRules(row: CatalogItem, phase: string) {
-  const count = OP_RULES_STEP_COUNT;
   rulesState.value = {
-    step: 0,
-    count,
     phase,
     prevFace: lastFace.value,
     projection: lastProjection,
   };
   lastFace.value = 'rules';
-  castRules(row, 0, count);
-}
-
-function stepGameRules(row: CatalogItem, delta: -1 | 1) {
-  const state = rulesState.value;
-  if (!state) return;
-  const next = Math.min(state.count - 1, Math.max(0, state.step + delta));
-  if (next === state.step) return;
-  state.step = next;
-  castRules(row, next, state.count);
+  castRules(row);
 }
 
 /** Bezárás: a kivetítő visszaáll a szabály előtti vetítésre (az utolsó ismert vetítés újraküldésével). */
@@ -2115,13 +2113,11 @@ function closeGameRules(row: CatalogItem) {
 
 function onGameRules(
   row: CatalogItem | null,
-  action: 'open' | 'prev' | 'next' | 'close' | 'dismiss',
+  action: 'open' | 'close' | 'dismiss',
   phase: string
 ) {
   if (!row) return;
   if (action === 'open') openGameRules(row, phase);
-  else if (action === 'prev') stepGameRules(row, -1);
-  else if (action === 'next') stepGameRules(row, 1);
   else if (action === 'close') closeGameRules(row);
   else {
     /* Másik vetítés indult (kérdés / óra): a TV már nem a szabályt mutatja, nincs mit visszaállítani. */
