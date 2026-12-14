@@ -49,6 +49,22 @@ function roundPointer(
     qs.find((row) => statusOf(row) === 'active') ||
     (live.ActiveRoundID === round.id ? byId(live.ActiveEventQuestionID) : undefined);
   const focused = live.ActiveRoundID === round.id ? byId(live.FocusedEventQuestionID) : undefined;
+  const roundSt = statusOf(round);
+  const nextPendingEarly =
+    qs.find((row) => {
+      const st = statusOf(row);
+      return st === 'pending' || st === 'wait';
+    }) || qs[0];
+  /* Op.ResetRound: round + kérdések pending — ne maradjon „Folyamatban 1/n” csak mert régen volt ActiveRoundID. */
+  if ((roundSt === 'pending' || roundSt === 'wait') && !active) {
+    return {
+      status: 'wait',
+      index: nextPendingEarly?.SortIndex || 1,
+      prompt: nextPendingEarly?.Prompt || '',
+      correct: nextPendingEarly ? firstCorrect(nextPendingEarly) : '',
+      eventQuestionId: nextPendingEarly?.id,
+    };
+  }
   const closedCodes = new Set(['stopped', 'closed', 'complete', 'completed', 'done', 'finished']);
   const done = qs.filter((row) => closedCodes.has(statusOf(row)));
   const last = qs[qs.length - 1];

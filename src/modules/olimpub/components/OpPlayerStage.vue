@@ -8,9 +8,21 @@
     <p class="op-play__live">
       <b>{{ face === 'game' ? 'Játék' : 'Kvíz' }}</b>
       <em v-if="topic">{{ topic }}</em>
-      <span>{{ questionNo }} / {{ questionTotal }}</span>
+      <span v-if="questionTotal > 0" class="op-play__qcount">{{ questionNo }}. kérdés / {{ questionTotal }}</span>
       <small v-if="face === 'game'">Csak a leggyorsabb helyes kap pontot.</small>
     </p>
+    <div v-if="mascotChipHasTeam" class="op-play__pack-chip">
+      <OpMascotStatusChip
+        compact
+        :status="mascotChipStatus"
+        :done="mascotChipDone"
+        :total="mascotChipTotal"
+        :ratio="mascotChipRatio"
+        :has-team="mascotChipHasTeam"
+        :last-playback="mascotChipPlayback"
+        @download="$emit('mascot-chip-download')"
+      />
+    </div>
     <div
       v-if="!intro && !spoken"
       class="op-play__frame"
@@ -18,7 +30,7 @@
       aria-hidden="true"
     />
 
-    <header v-if="!intro && !verdict && phase !== 'wait' && !spoken" class="op-play__top">
+    <header v-if="!intro && !displayVerdict && phase !== 'wait' && !spoken" class="op-play__top">
       <div class="op-play__meta">
         <span class="op-play__kind">{{ typeLabel }}</span>
       </div>
@@ -37,19 +49,36 @@
     </section>
 
     <section
-      v-else-if="verdict"
-      class="op-play__result is-sent"
+      v-else-if="displayVerdict"
+      :key="resultRevealKey"
+      class="op-play__result"
+      :class="[`is-${displayVerdict}`, postVerdictAnim >= 0 ? `is-anim-${postVerdictAnim % 3}` : '']"
     >
-      <div class="op-play__stamp">
-        <q-icon name="sym_r_task_alt" size="84px" />
+      <!-- 1. Helyes / Helytelen -->
+      <p class="op-play__result-title">{{ resultTitle }}</p>
+
+      <!-- 2. Kabala animáció: kicsi, középre igazítva -->
+      <div
+        v-if="showResultMascot"
+        class="op-play__result-mascot"
+        :class="{ 'is-tap-retry': resultMascotTapRetry }"
+        role="presentation"
+        @click="onResultMascotTap"
+      >
+        <OpMascotVideo
+          ref="resultMascotVideoRef"
+          :src="showMascotVideo ? mascotVideoSrc : null"
+          :poster="mascotPoster"
+          :loop="false"
+          @playback="onResultMascotPlayback"
+        />
       </div>
-      <p>{{ verdictTitle }}</p>
-      <small>{{ verdictHint }}</small>
+      <div v-else class="op-play__stamp">
+        <q-icon :name="resultStampIcon" size="56px" />
+      </div>
+
+      <!-- 3. Emoji beküldése, kicsi számlálóval -->
       <div v-if="showReacts" class="op-play__reacts-wrap">
-        <p class="op-play__reacts-hint">
-          <template v-if="reactTapsLeft > 0">Reagálj — még {{ reactTapsLeft }}×</template>
-          <template v-else>Köszönjük!</template>
-        </p>
         <div class="op-play__reacts">
           <button
             v-for="row in reacts"
@@ -64,6 +93,20 @@
             {{ row.glyph }}
           </button>
         </div>
+        <span class="op-play__reacts-left" aria-live="polite">
+          {{ reactTapsLeft > 0 ? `${reactTapsLeft}×` : '✓' }}
+        </span>
+      </div>
+
+      <!-- 4. Következő kérdés: addig marad, amíg a kvízmester nem indítja -->
+      <div class="op-play__next">
+        <span class="op-play__next-label">Következő kérdés</span>
+        <b v-if="nextInfo && nextInfo.position && nextInfo.total">
+          {{ nextInfo.position }}/{{ nextInfo.total }}
+          <template v-if="nextInfo.typeLabel"> · {{ nextInfo.typeLabel }}</template>
+        </b>
+        <b v-else-if="nextInfo && nextInfo.typeLabel">{{ nextInfo.typeLabel }}</b>
+        <small>Várj a kvízmesterre</small>
       </div>
     </section>
 
@@ -202,6 +245,9 @@ import {
   opTypeLabel,
 } from '../constants';
 import type { OpQuestionPreviewModel } from '../opData';
+import OpMascotVideo, { type OpMascotPlaybackOutcome } from './OpMascotVideo.vue';
+import OpMascotStatusChip from './OpMascotStatusChip.vue';
+import type { OpMascotPackStatusExtended } from '../useOpMascotPack';
 import olimpubWordmark from 'src/assets/brand/modules/olimpub/olimpub_logo_full_knockout.png';
 
 const props = withDefaults(
@@ -222,6 +268,21 @@ const props = withDefaults(
     accepting?: boolean;
     paused?: boolean;
     submitFailed?: number;
+    /** Beküldés utáni helyi ítélet — a kérdésoldal zárolva marad a következő Indításig. */
+    postVerdict?: 'ok' | 'bad' | 'skip' | null;
+    postVerdictAnim?: number;
+    /** Csapat kabalája: manifest `correct` / `wrong` / `waiting` klip (object URL). */
+    mascotVideoSrc?: string | null;
+    mascotPoster?: string;
+    mascotVideoEnabled?: boolean;
+    /** „Következő kérdés” blokk a zárolt eredményképernyőn. */
+    nextInfo?: { position: number | null; total: number | null; typeLabel: string; topic?: string } | null;
+    mascotChipStatus?: OpMascotPackStatusExtended;
+    mascotChipDone?: number;
+    mascotChipTotal?: number;
+    mascotChipRatio?: number;
+    mascotChipHasTeam?: boolean;
+    mascotChipPlayback?: { outcome: OpMascotPlaybackOutcome; reason?: string } | null;
   }>(),
   {
     mediaUrl: null,
@@ -230,8 +291,8 @@ const props = withDefaults(
     phase: 'play',
     demo: false,
     face: 'quiz',
-    questionNo: 1,
-    questionTotal: 8,
+    questionNo: 0,
+    questionTotal: 0,
     skipIntro: false,
     holdRead: false,
     introMs: 3000,
@@ -239,6 +300,18 @@ const props = withDefaults(
     accepting: true,
     paused: false,
     submitFailed: 0,
+    postVerdict: null,
+    postVerdictAnim: 0,
+    mascotVideoSrc: null,
+    mascotPoster: '',
+    mascotVideoEnabled: false,
+    nextInfo: null,
+    mascotChipStatus: 'idle',
+    mascotChipDone: 0,
+    mascotChipTotal: 0,
+    mascotChipRatio: 0,
+    mascotChipHasTeam: false,
+    mascotChipPlayback: null,
   }
 );
 
@@ -246,7 +319,28 @@ const emit = defineEmits<{
   submitted: [payload: Record<string, unknown>];
   ready: [];
   reacted: [id: string];
+  'mascot-playback': [payload: { reaction: string; outcome: OpMascotPlaybackOutcome; reason?: string }];
+  'mascot-chip-download': [];
 }>();
+
+const resultMascotVideoRef = ref<InstanceType<typeof OpMascotVideo> | null>(null);
+const resultMascotTapRetry = ref(false);
+
+function verdictReactionKey(): string {
+  const v = displayVerdict.value;
+  if (v === 'ok') return 'correct';
+  if (v === 'bad') return 'wrong';
+  return 'waiting';
+}
+
+function onResultMascotPlayback(payload: { outcome: OpMascotPlaybackOutcome; reason?: string }) {
+  resultMascotTapRetry.value = payload.outcome === 'blocked';
+  emit('mascot-playback', { reaction: verdictReactionKey(), ...payload });
+}
+
+function onResultMascotTap() {
+  resultMascotVideoRef.value?.retryPlay();
+}
 
 const reacts = [
   { id: 'heart', glyph: '❤️', label: 'Szív' },
@@ -259,6 +353,35 @@ const reacts = [
 const mixSeed = ref(Math.floor(Math.random() * 1e9) + 1);
 const intro = ref<'read' | null>(null);
 const verdict = ref<'sent' | null>(null);
+
+const displayVerdict = computed(() => props.postVerdict ?? (verdict.value === 'sent' ? 'sent' : null));
+
+/** Újrarakja az eredmény DOM-ot, hogy a stamp/burst CSS animáció lefusson (sent→ok váltásnál egyébként kimarad). */
+const resultRevealKey = computed(() => {
+  const v = displayVerdict.value;
+  if (!v) return 'none';
+  if (props.postVerdict) {
+    return `post-${props.postVerdict}-${props.postVerdictAnim}`;
+  }
+  return `local-${v}`;
+});
+
+const resultStampIcon = computed(() => {
+  const v = displayVerdict.value;
+  if (v === 'ok') return 'sym_r_check_circle';
+  if (v === 'bad') return 'sym_r_cancel';
+  if (v === 'skip') return 'sym_r_hourglass_empty';
+  return 'sym_r_task_alt';
+});
+
+const resultTitle = computed(() => {
+  const v = displayVerdict.value;
+  if (v === 'ok') return 'Helyes válasz!';
+  if (v === 'bad') return 'Helytelen válasz';
+  if (v === 'skip') return 'Nem válaszoltál';
+  return 'Elküldve';
+});
+
 const reaction = ref<string | null>(null);
 const reactTapCount = ref(0);
 const reactArmed = ref(false);
@@ -292,12 +415,15 @@ const leftSec = computed(() =>
     ? props.remainingSec
     : remainingRatio.value * (props.question?.timeSec || 0)
 );
-const showReacts = computed(() => Boolean(verdict.value) && reactArmed.value);
-/* A helyességet a szerver dönti el (a játékos nem kapja meg a megoldást, a `Correct`/`Ratio` mezőket a szerver
-   figyelmen kívül hagyja): beküldés után csak az "elküldve" állapot látszik, az eredmény az interlude képernyőn jön. */
-const verdictTitle = computed(() => 'Elküldve');
-const verdictHint = computed(() =>
-  props.face === 'game' ? 'A pontot a leggyorsabb kapja.' : 'Az eredményt a kérdés után látod.'
+const showReacts = computed(
+  () => displayVerdict.value === 'ok' || displayVerdict.value === 'bad' || displayVerdict.value === 'sent'
+);
+const showMascotVideo = computed(
+  () => Boolean(props.mascotVideoEnabled && props.mascotVideoSrc && props.mascotPoster)
+);
+const showResultMascot = computed(
+  /* A klip még töltődhet: ilyenkor is a kabala állóképe látszik (OpMascotVideo poster fallback), nem az ikon. */
+  () => Boolean(props.postVerdict && props.postVerdict !== 'sent' && (showMascotVideo.value || props.mascotPoster))
 );
 const shownRatio = computed(() => (intro.value || spoken.value ? 1 : remainingRatio.value));
 const frameColor = computed(() => {
@@ -336,6 +462,10 @@ function finishIntro() {
 
 function startIntro() {
   stopIntro();
+  if (props.postVerdict) {
+    intro.value = null;
+    return;
+  }
   if (props.holdRead && !spoken.value && props.phase !== 'wait' && props.question?.prompt && props.face !== 'game') {
     intro.value = 'read';
     return;
@@ -421,7 +551,8 @@ function send() {
   if (locked.value || !canSend.value) return;
   if ((props.remainingSec ?? 1) <= 0 || props.paused) return;
   locked.value = true;
-  verdict.value = 'sent';
+  /* Amíg nincs ítélet (szerver válasz), semleges „Elküldve” látszik, nem találgatunk jó/rossz között. */
+  if (!props.postVerdict) verdict.value = 'sent';
   reactArmed.value = leftSec.value >= 3;
   emit('submitted', {
     TypeCode: type.value,
@@ -438,6 +569,13 @@ watch(
     if (!n || n === prev) return;
     locked.value = false;
     verdict.value = null;
+  }
+);
+
+watch(
+  () => props.postVerdict,
+  (v) => {
+    if (v) verdict.value = null;
   }
 );
 
@@ -545,8 +683,12 @@ watch(
       seededPrompt = prompt;
       mixSeed.value = Math.floor(Math.random() * 1e9) + 1;
     }
-    locked.value = false;
-    verdict.value = null;
+    if (!props.postVerdict) {
+      locked.value = false;
+      verdict.value = null;
+    } else {
+      locked.value = true;
+    }
     reaction.value = null;
     reactTapCount.value = 0;
     lastReactTapAt = 0;
@@ -661,10 +803,19 @@ onUnmounted(stopIntro);
   color: #042433;
 }
 
-.op-play__live span {
+.op-play__live .op-play__qcount {
   margin-left: auto;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 900;
+  white-space: nowrap;
+}
+
+.op-play__pack-chip {
+  position: relative;
+  z-index: 9;
+  margin: 0 14px 6px;
+  padding-right: 48px;
+  max-width: 100%;
 }
 
 .op-play__live em {
@@ -1071,7 +1222,8 @@ onUnmounted(stopIntro);
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 28px;
+  gap: 14px;
+  padding: 20px 20px calc(20px + env(safe-area-inset-bottom, 0px));
   overflow: hidden;
 }
 
@@ -1082,6 +1234,48 @@ onUnmounted(stopIntro);
   line-height: 1;
 }
 
+.op-play__result p.op-play__result-title {
+  margin: 0;
+  font-size: clamp(30px, 9vw, 42px);
+}
+
+.op-play__result .op-play__stamp {
+  margin: 0;
+}
+
+.op-play__next {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 10px 18px;
+  border-radius: 16px;
+  background: rgba(255, 248, 242, 0.08);
+  z-index: 2;
+}
+
+.op-play__next-label {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 248, 242, 0.62);
+}
+
+.op-play__next b {
+  font-size: 20px;
+  font-weight: 900;
+  color: #fff8f2;
+}
+
+.op-play__next small {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #7dd3fc;
+}
+
 .op-play__result small {
   margin-top: 10px;
   font-size: 16px;
@@ -1090,8 +1284,23 @@ onUnmounted(stopIntro);
 }
 
 .op-play__reacts-wrap {
-  margin-top: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
   z-index: 2;
+}
+
+.op-play__reacts-left {
+  min-width: 26px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 248, 242, 0.12);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.4;
+  color: rgba(255, 248, 242, 0.72);
 }
 
 .op-play__reacts-hint {
@@ -1107,17 +1316,17 @@ onUnmounted(stopIntro);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 6px;
   z-index: 2;
 }
 
 .op-play__react {
-  width: 58px;
-  height: 58px;
+  width: 44px;
+  height: 44px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 14px;
   background: rgba(255, 248, 242, 0.1);
-  font-size: 30px;
+  font-size: 24px;
   line-height: 1;
   cursor: pointer;
   animation: op-react-in 0.42s cubic-bezier(0.18, 1.4, 0.32, 1) both;
@@ -1194,6 +1403,58 @@ onUnmounted(stopIntro);
 
 .op-play__result.is-bad p {
   animation: op-bad-shake 0.5s 0.12s both;
+}
+
+.op-play__result.is-skip .op-play__stamp {
+  color: #f5b942;
+  filter: drop-shadow(0 0 18px rgba(245, 185, 66, 0.45));
+}
+
+.op-play__result.is-skip p {
+  color: #f5b942;
+  animation: op-hero-in 0.55s 0.08s both;
+}
+
+.op-play__result-cue {
+  margin: 12px 0 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #7dd3fc;
+}
+
+/* A kabala klip 9:16 álló: a doboz is az, a videó `contain` — így a plüss teteje sem vágódik le. */
+.op-play__result-mascot {
+  width: min(32vw, 128px);
+  aspect-ratio: 9 / 16;
+  margin: 0 auto;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.4),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  cursor: default;
+}
+
+.op-play__result-mascot.is-tap-retry {
+  cursor: pointer;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.4),
+    0 0 0 2px rgba(245, 185, 66, 0.55);
+}
+
+.op-play__result.is-anim-0 .op-play__stamp {
+  animation-duration: 0.5s;
+}
+
+.op-play__result.is-anim-1 .op-play__stamp {
+  animation-duration: 0.62s;
+  animation-timing-function: cubic-bezier(0.22, 1.45, 0.28, 1);
+}
+
+.op-play__result.is-anim-2 .op-play__stamp {
+  animation-duration: 0.48s;
+  transform-origin: 50% 60%;
 }
 
 .op-play__burst {

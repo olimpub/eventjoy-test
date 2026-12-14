@@ -243,10 +243,11 @@ import OpResultsBoard from '../components/OpResultsBoard.vue';
 import OpWaitingRoom from '../components/OpWaitingRoom.vue';
 import { opReactGlyph } from '../constants';
 import { fetchOpLeaderboard } from '../opApi';
-import { commandFromCast, displayScoreScope, type OpDisplayCommand } from '../opDisplayChannel';
+import { castCarriesTip, commandFromCast, displayScoreScope, type OpDisplayCommand } from '../opDisplayChannel';
 import { fetchOpMediaManifest } from '../opMedia';
 import { resolveOpQuestionImageUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
+import { mosaicTrace, mosaicTraceEqId, mosaicTraceLiveEqId, mosaicTraceStateVersion } from '../opMosaicTrace';
 import '../theme.css';
 
 const brand = OLIMPUB_BRAND;
@@ -649,6 +650,10 @@ function applyDisplayCast(raw: unknown, fromServer = false) {
   lastCastKey = castKey(raw);
   const next = commandFromCast(raw);
   const current = command.value;
+  /* A QM Castja kifejezetten hordoz tippelőt: az az irányadó, a tárolt szerver-tipp fölösleges. */
+  if (pendingTip && next?.face === 'question' && castCarriesTip(raw) && next.tipName) {
+    dropPendingTip('cast carries tip', { tipName: next.tipName });
+  }
   if (next?.face === 'question' && !next.prompt) {
     if (current?.face === 'question') {
       command.value = {
@@ -658,10 +663,26 @@ function applyDisplayCast(raw: unknown, fromServer = false) {
         clockLeftMs: next.clockLeftMs || current.clockLeftMs,
         clockTotalMs: next.clockTotalMs || current.clockTotalMs,
         clockEndsAt: clockEndsAtFrom(next, current.clockEndsAt),
-        tipName: next.tipName || current.tipName,
-        tipTeam: next.tipTeam || current.tipTeam,
+        /* Ha a ping kifejezetten hordozza a tippelőt, az az irányadó (üres = nincs tippelő, a felirat eltűnik);
+           ha a mező hiányzik (vékony ping), a meglévő marad. */
+        ...(castCarriesTip(raw)
+          ? { tipName: next.tipName, tipTeam: next.tipName ? next.tipTeam : '' }
+          : { tipName: current.tipName, tipTeam: current.tipTeam }),
         mediaUrl: next.mediaUrl || current.mediaUrl,
       };
+      const castBody = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+      const buzzTrace = store.lastBuzz;
+      mosaicTrace('display cast received', {
+        source: fromServer ? 'GET displayCast' : 'Op.CastDisplay ping (QM cast)',
+        eqId: mosaicTraceEqId(castBody) ?? buzzTrace?.eqId ?? null,
+        stateVersion: mosaicTraceStateVersion(castBody) ?? buzzTrace?.stateVersion ?? null,
+        phase: next.clockPhase,
+        hold: next.clockHold,
+        tipName: next.tipName,
+        tipTeam: next.tipTeam,
+        carriesTip: castCarriesTip(raw),
+        sinceBuzzPingMs: buzzTrace?.receivedAt ? Date.now() - buzzTrace.receivedAt : null,
+      });
     } else if (!fromServer) {
       scheduleFullCast();
     }
@@ -734,6 +755,262 @@ function questionSlide(body: Record<string, unknown>, phase: 'read' | 'play' | '
   });
 }
 
+/**
+ * Mozaik: a szerver által ismert tippelő (Op.MosaicBuzz ping / OpLive) megjelenítése a kivetítőn, ha a
+ * kvízmester Castja (TipName/TipTeam) még nem érkezett meg. A kérdés órája is megáll a tippnél.
+ */
+interface PendingTip {
+  name: string;
+  team: string;
+  leftMs: number | null;
+  /** A tipp érkezése (Date.now()); a buzz pingnél a ping érkezése. */
+  receivedAt: number;
+  eqId: number | null;
+  /** Az `eqId` a ping törzséből jött (megbízható a kérdés-egyezéshez); különben csak az élő állapotból becsült. */
+  eqIdFromPing: boolean;
+  stateVersion: number | null;
+  source: string;
+}
+
+/** Ennyi ideig élő a tárolt tipp: utána biztosan elavult (másik kérdés / lezárt kör). */
+const PENDING_TIP_TTL_MS = 60_000;
+/** Két, tipp miatt kért kényszerített resync közti minimum idő. */
+const TIP_RESYNC_MIN_GAP_MS = 2500;
+let pendingTip: PendingTip | null = null;
+let lastTipResyncAt = 0;
+
+function liveEqIdNow(): number | null {
+  const id = eventId.value;
+  return id ? mosaicTraceLiveEqId(store.getGame(id).live) : null;
+}
+
+function liveQuestionSnapshot() {
+  const id = eventId.value;
+  const live = id ? store.getGame(id).live : null;
+  return {
+    serverScreen: live ? String(live.Screen || '') : null,
+    serverQuestionStatus: live ? String(live.QuestionStatus || '') : null,
+    serverExtraQuestionStatus: live ? String(live.ExtraQuestionStatus || '') : null,
+    serverEqId: live ? mosaicTraceLiveEqId(live) : null,
+  };
+}
+
+/** A szerver szerint (OpLive) fut-e még kérdés (főkérdés vagy extra kérdés `active`). */
+function serverQuestionActive(): boolean {
+  const id = eventId.value;
+  if (!id) return false;
+  const live = store.getGame(id).live;
+  return (
+    String(live.QuestionStatus || '').toLowerCase() === 'active' ||
+    String(live.ExtraQuestionStatus || '').toLowerCase() === 'active'
+  );
+}
+
+/** A szerver szerint a kérdés lezárt (a főkérdés `stopped`, és nincs aktív extra kérdés): a tipp elavult. */
+function serverQuestionStopped(): boolean {
+  const id = eventId.value;
+  if (!id) return false;
+  const live = store.getGame(id).live;
+  return (
+    String(live.QuestionStatus || '').toLowerCase() === 'stopped' &&
+    String(live.ExtraQuestionStatus || '').toLowerCase() !== 'active'
+  );
+}
+
+function dropPendingTip(reason: string, extra: Record<string, unknown> = {}) {
+  const pending = pendingTip;
+  if (!pending) return;
+  pendingTip = null;
+  mosaicTrace('display pending tip dropped', {
+    reason,
+    tipName: pending.name,
+    tipTeam: pending.team,
+    eqId: pending.eqId,
+    stateVersion: pending.stateVersion,
+    ageMs: Date.now() - pending.receivedAt,
+    ...extra,
+  });
+}
+
+function stashPendingTip(name: string, team: string, leftMs: number | null, source: string, reason: string) {
+  const buzz = source === 'buzz ping' ? store.lastBuzz : null;
+  const live = eventId.value ? store.getGame(eventId.value).live : null;
+  pendingTip = {
+    name,
+    team,
+    leftMs,
+    receivedAt: buzz?.receivedAt || Date.now(),
+    eqId: buzz ? (buzz.eqId ?? null) : liveEqIdNow(),
+    eqIdFromPing: buzz?.eqIdSource === 'ping',
+    stateVersion: buzz ? (buzz.stateVersion ?? null) : (live?.StateVersion ?? null),
+    source,
+  };
+  mosaicTrace('display tip PENDING stored', {
+    reason,
+    source,
+    tipName: name,
+    tipTeam: team,
+    eqId: pendingTip.eqId,
+    eqIdFromPing: pendingTip.eqIdFromPing,
+    stateVersion: pendingTip.stateVersion,
+    sinceBuzzPingMs: Date.now() - pendingTip.receivedAt,
+  });
+}
+
+/**
+ * A tárolt tipp alkalmazása, ha a kijelző nézete már az élő (nem lezárt) question face-en áll.
+ * Elavult tippet nem alkalmaz: lejárat, másik kérdés (ping-es eqId), vagy a szerver szerint lezárt kérdés → eldobás.
+ */
+function tryApplyPendingTip(trigger: string) {
+  const pending = pendingTip;
+  if (!pending) return;
+  const ageMs = Date.now() - pending.receivedAt;
+  if (ageMs > PENDING_TIP_TTL_MS) {
+    dropPendingTip('expired', { trigger, ttlMs: PENDING_TIP_TTL_MS });
+    return;
+  }
+  if (pending.eqIdFromPing && pending.eqId != null) {
+    const nowEq = liveEqIdNow();
+    if (nowEq != null && nowEq !== pending.eqId) {
+      dropPendingTip('question changed', { trigger, liveEqId: nowEq });
+      return;
+    }
+  }
+  if (serverQuestionStopped()) {
+    dropPendingTip('server question stopped', { trigger, ...liveQuestionSnapshot() });
+    return;
+  }
+  const current = command.value;
+  if (current?.face !== 'question' || current.clockPhase === 'done') return;
+  mosaicTrace('display pending tip applying', { trigger, ageMs, tipName: pending.name, eqId: pending.eqId });
+  showServerTip(pending.name, pending.team, pending.leftMs, `pending (${trigger})`, pending);
+}
+
+/** A kijelző elakadt egy lezárt / nem question nézeten, miközben a szerver szerint fut a kérdés: friss GET + újrapróba. */
+function resyncForPendingTip(reason: string) {
+  if (!serverQuestionActive()) return;
+  const now = Date.now();
+  if (now - lastTipResyncAt < TIP_RESYNC_MIN_GAP_MS) return;
+  lastTipResyncAt = now;
+  mosaicTrace('display tip resync requested', { reason, ...liveQuestionSnapshot() });
+  void resyncDisplay({ liveExtraQuestion: true })
+    .catch(() => undefined)
+    .finally(() => tryApplyPendingTip('after resync'));
+}
+
+function showServerTip(
+  name: string,
+  team: string,
+  leftMs: number | null,
+  source: string,
+  fromPending: PendingTip | null = null
+) {
+  const current = command.value;
+  const tipName = String(name || '').trim();
+  const tipTeam = String(team || '').trim();
+  const buzzTrace = store.lastBuzz;
+  const traceMeta = {
+    source,
+    eqId: fromPending?.eqId ?? buzzTrace?.eqId ?? liveEqIdNow(),
+    stateVersion: fromPending?.stateVersion ?? buzzTrace?.stateVersion ?? null,
+    tipName,
+    tipTeam,
+    sinceBuzzPingMs: buzzTrace?.receivedAt ? Date.now() - buzzTrace.receivedAt : null,
+  };
+  const rejectReason = !tipName
+    ? 'no tip name'
+    : !current
+      ? 'no display command'
+      : current.face !== 'question'
+        ? 'face is not question'
+        : current.clockPhase === 'done'
+          ? 'clock phase done'
+          : '';
+  if (rejectReason || !current) {
+    mosaicTrace('display tip REJECTED', {
+      ...traceMeta,
+      reason: rejectReason,
+      face: current?.face ?? null,
+      clockPhase: current?.clockPhase ?? null,
+      commandNonce: current?.nonce ?? null,
+      fromPending: Boolean(fromPending),
+      ...liveQuestionSnapshot(),
+    });
+    /* A tipp ne vesszen el: a kijelző nézete még nem az élő question (régi `done` kérdés / más face). */
+    if (!fromPending && tipName && !serverQuestionStopped()) {
+      stashPendingTip(tipName, tipTeam, leftMs, source, rejectReason);
+      resyncForPendingTip(rejectReason);
+    }
+    return;
+  }
+  if (pendingTip) {
+    /* Ez a tipp (vagy egy frissebb) most megjelenik: a tárolt másolat fölösleges. */
+    pendingTip = null;
+  }
+  if (current.tipName === tipName && current.tipTeam === tipTeam) {
+    /* Már látszik (pl. a QM Castja előbb érkezett): a forrás sorrendje a méréshez hasznos. */
+    mosaicTrace('display tip already shown', traceMeta);
+    return;
+  }
+  const running = current.clockPhase === 'play' || current.clockPhase === 'read';
+  const left =
+    leftMs != null && Number.isFinite(leftMs)
+      ? Math.max(0, leftMs)
+      : current.clockEndsAt > 0
+        ? Math.max(0, current.clockEndsAt - Date.now())
+        : current.clockLeftMs;
+  mosaicTrace('display tip from server (showServerTip)', {
+    ...traceMeta,
+    running,
+    fromPending: Boolean(fromPending),
+    pendingAgeMs: fromPending ? Date.now() - fromPending.receivedAt : null,
+  });
+  command.value = {
+    ...current,
+    tipName,
+    tipTeam,
+    ...(running
+      ? { clockPhase: 'paused' as const, clockHold: true, clockLeftMs: left, clockEndsAt: 0 }
+      : {}),
+  };
+}
+
+/** GET / Cast után az OpLive-ban tárolt tippelő is megjelenik (pl. újracsatlakozás, elmaradt QM Cast). */
+watch(
+  () => {
+    const id = eventId.value;
+    if (!id) return '';
+    const live = store.getGame(id).live;
+    return `${live.MosaicTipName || ''}|${live.MosaicTipTeam || ''}`;
+  },
+  (key) => {
+    const [name, team] = key.split('|');
+    if (!name) return;
+    const live = store.getGame(eventId.value).live;
+    if (String(live.QuestionStatus || '').toLowerCase() === 'stopped') {
+      mosaicTrace('display tip REJECTED', {
+        source: 'live state',
+        reason: 'server question stopped',
+        tipName: name,
+        tipTeam: team || '',
+        face: command.value?.face ?? null,
+        clockPhase: command.value?.clockPhase ?? null,
+        ...liveQuestionSnapshot(),
+      });
+      return;
+    }
+    showServerTip(name, team || '', live.ClockLeftMs ?? null, 'live state');
+  }
+);
+
+/** A kijelző nézete változott (resync GET, QM Cast, Start ping): a tárolt tipp most már megjelenhet. */
+watch(
+  () => [command.value?.face, command.value?.clockPhase, command.value?.nonce] as const,
+  () => {
+    if (pendingTip) tryApplyPendingTip('display command');
+  }
+);
+
 watch(
   () => store.pingAt,
   () => {
@@ -741,6 +1018,26 @@ watch(
     if (store.lastPingEventId !== eventId.value) return;
     const action = store.lastPingAction;
     const body = (store.lastPingCast || {}) as Record<string, unknown>;
+    if (pendingTip) {
+      /* Elavult tippet nem tartunk meg: lezárás / döntés / új kérdés ürít. Indításnál és lezárásnál a ping
+         StateVersion-je dönt: ha a tárolt tipp újabb a pingnél (felcserélt érkezési sorrend), megmarad. */
+      if (action === 'Op.MosaicJudge') {
+        dropPendingTip('Op.MosaicJudge');
+      } else if (
+        action === 'Op.StopQuestion' ||
+        action === 'Op.StopExtraQuestion' ||
+        action === 'Op.StartQuestion' ||
+        action === 'Op.NextQuestion' ||
+        action === 'Op.ReopenQuestion' ||
+        action === 'Op.StartExtraQuestion' ||
+        action === 'Op.StartExtra'
+      ) {
+        const pingVersion = mosaicTraceStateVersion(body);
+        const newer =
+          pendingTip.stateVersion != null && pingVersion != null && pendingTip.stateVersion > pingVersion;
+        if (!newer) dropPendingTip(action, { pingStateVersion: pingVersion });
+      }
+    }
     if (
       action === 'Op.StartQuestion' ||
       action === 'Op.NextQuestion' ||
@@ -789,7 +1086,31 @@ watch(
     }
     if (action === 'Op.StopQuestion' || action === 'Op.StopExtraQuestion') {
       if (current?.face !== 'question') return;
-      command.value = { ...current, clockPhase: 'done', clockHold: false, clockLeftMs: 0, clockEndsAt: 0 };
+      command.value = {
+        ...current,
+        clockPhase: 'done',
+        clockHold: false,
+        clockLeftMs: 0,
+        clockEndsAt: 0,
+        tipName: '',
+        tipTeam: '',
+      };
+      return;
+    }
+    if (action === 'Op.MosaicBuzz') {
+      /* A QM Castja késhet vagy elmaradhat: a szerver pingjéből (tippelő) a kivetítő maga is megmutatja. */
+      showServerTip(store.lastPingNickname, store.lastPingTeamName, store.lastPingLeftMs, 'buzz ping');
+      return;
+    }
+    if (action === 'Op.MosaicJudge') {
+      /* Tipp feloldva (helyes → vége, helytelen → kiesik): a felirat eltűnik. A QM Castja hozza a további órát. */
+      if (current?.face === 'question' && (current.tipName || current.tipTeam)) {
+        console.info('[OP mosaic]', {
+          step: 'display tip cleared (judge)',
+          correct: store.lastPingCorrectFlg,
+        });
+        command.value = { ...current, tipName: '', tipTeam: '' };
+      }
       return;
     }
     if (action === 'Op.ShowInterlude') {
@@ -834,7 +1155,7 @@ watch(
 );
 
 /** GET után a szerveren tárolt Cast; ugyanazt a vetítést nem indítja újra (óra, reveal, sorsolás). */
-async function resyncDisplay() {
+async function resyncDisplay(opts: { liveExtraQuestion?: boolean } = {}) {
   const id = eventId.value;
   if (!id || detached.value) return;
   try {
@@ -862,6 +1183,51 @@ async function resyncDisplay() {
     }
   }
   const questionOnScreen = screen === 'question' || screen === '';
+  /* Mozaik (EG2): a futó kérdés az ExtraQuestion mezőkben van. Az általános ág a főkérdést (ActiveEventQuestionID /
+     QuestionStatus) építené vissza, ami az előző, lezárt kérdés `done` állapota lehet. Csak a tipp miatt kért
+     resync használja (a szokásos poll útja változatlan), hogy a kijelző az élő Mozaik kérdésre álljon át. */
+  const extraQid = live.ActiveExtraQuestionID;
+  const extraQuestion = extraQid != null ? game.questions.find((row) => row.id === extraQid) : undefined;
+  if (
+    opts.liveExtraQuestion &&
+    extraQuestion &&
+    questionOnScreen &&
+    String(live.ExtraGameId || '').toUpperCase() === 'EG2' &&
+    String(live.ExtraQuestionStatus || '').toLowerCase() === 'active'
+  ) {
+    const phase = live.AnswerStartedAtUtc ? (live.ClockPaused ? 'paused' : 'play') : 'read';
+    const prevCmd = command.value;
+    const next = questionSlide(
+      {
+        Prompt: 'Tippeljetek!',
+        TypeCode: 'mosaic',
+        Kind: 'game',
+        Title: prevCmd?.face === 'question' ? prevCmd.title : '',
+        SortLabel: prevCmd?.face === 'question' ? prevCmd.sortLabel : '',
+        ExtraGameId: 'EG2',
+        TimeSec: live.TimeSec || extraQuestion.TimeSec,
+        AnswerStartedAtUtc: live.AnswerStartedAtUtc,
+        ClockLeftMs: live.ClockLeftMs,
+        ImageUrl: '',
+        MediaUrl: '',
+        MosaicOutTeamIds: live.MosaicOutTeamIds || [],
+        ...(live.MosaicTipName ? { TipName: live.MosaicTipName, TipTeam: live.MosaicTipTeam || '' } : {}),
+      },
+      phase
+    );
+    if (next) {
+      next.mediaUrl = '';
+      mosaicTrace('display resync to live mosaic question', {
+        eqId: extraQid,
+        phase,
+        previousFace: prevCmd?.face ?? null,
+        previousClockPhase: prevCmd?.clockPhase ?? null,
+        tipName: live.MosaicTipName || '',
+      });
+      apply(next);
+      return;
+    }
+  }
   if (
     question &&
     questionOnScreen &&
@@ -896,6 +1262,10 @@ async function resyncDisplay() {
         TopicName: question.TopicName,
         AnswerStartedAtUtc: live.AnswerStartedAtUtc,
         ClockLeftMs: live.ClockLeftMs,
+        /* Újratöltés / újracsatlakozás közben a szerveren tárolt tippelő ne vesszen el. */
+        ...(phase !== 'done' && live.MosaicTipName
+          ? { TipName: live.MosaicTipName, TipTeam: live.MosaicTipTeam || '' }
+          : {}),
       },
       phase
     );
@@ -942,6 +1312,7 @@ function detach() {
   stopStanding();
   command.value = null;
   lastCastKey = '';
+  pendingTip = null;
 }
 
 watch(
@@ -973,6 +1344,7 @@ watch(
     stopStanding();
     command.value = null;
     lastCastKey = '';
+    pendingTip = null;
     void resyncDisplay().catch(() => undefined);
   }
 );

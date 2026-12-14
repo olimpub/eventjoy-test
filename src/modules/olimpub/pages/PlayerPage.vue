@@ -1,7 +1,7 @@
 <template>
   <q-page class="op-scope op-player-page">
     <OpPlayerMosaic
-      v-if="showQuestionStage && mosaicLive"
+      v-if="showQuestionStage && mosaicLive && !resultLock"
       :topic="mosaicTopic"
       :sort-label="mosaicSort"
       :paused="mosaicHold"
@@ -15,31 +15,56 @@
         :key="`${focusedQuestion?.id || 0}`"
         :question="stageQuestion"
         :media-url="playerImage"
-        :remaining-ratio="remainingRatio"
-        :remaining-sec="remainingSec"
+        :remaining-ratio="resultLock ? 1 : remainingRatio"
+        :remaining-sec="resultLock ? null : remainingSec"
         :skip-intro="skipQuizRead"
-        :hold-read="quizReading"
+        :hold-read="quizReading && !resultLock"
         :submit-failed="submitFailed"
         :intro-ms="QUIZ_READ_MS"
-        :paused="answerPaused"
+        :paused="Boolean(resultLock) || answerPaused"
         :face="manualStage ? 'game' : 'quiz'"
         :listen-only="manualStage"
-        :accepting="!quizReading && !answerPaused"
+        :accepting="!resultLock && !quizReading && !answerPaused"
+        :post-verdict="postVerdictForStage"
+        :post-verdict-anim="resultLock?.animPick ?? 0"
+        :mascot-video-src="resultMascotVideo"
+        :mascot-poster="breakMascotPoster"
+        :mascot-video-enabled="resultMascotEnabled"
+        :next-info="resultNextInfo"
+        :question-no="stageQuestionCounter.no"
+        :question-total="stageQuestionCounter.total"
+        :mascot-chip-status="mascotPack.status.value"
+        :mascot-chip-done="mascotLoadDone"
+        :mascot-chip-total="mascotLoadTotal"
+        :mascot-chip-ratio="mascotLoadRatio"
+        :mascot-chip-has-team="mascotChipHasTeam"
+        :mascot-chip-playback="mascotChipPlayback"
         phase="play"
         @ready="onStageReady"
         @submitted="onSubmitted"
         @reacted="onReacted"
+        @mascot-playback="onMascotPlayback"
+        @mascot-chip-download="forceMascotDownload"
       />
     </div>
 
     <div v-else>
-      <div class="op-glow" :class="{ 'is-stage': showWaitingRoom || showBreak || showInterlude }" aria-hidden="true" />
-      <div class="op-inner" :class="{ 'is-wait': showWaitingRoom || showBreak || showInterlude }">
+      <div class="op-glow" :class="{ 'is-stage': showWaitingRoom || showBreak }" aria-hidden="true" />
+      <div class="op-inner" :class="{ 'is-wait': showWaitingRoom || showBreak }">
         <div class="op-player-bar">
           <RoleSwitchChip
             :event-id="eventId"
             :current="enteredRole"
             :roles="enterableRoles"
+          />
+          <OpMascotStatusChip
+            :status="mascotPack.status.value"
+            :done="mascotLoadDone"
+            :total="mascotLoadTotal"
+            :ratio="mascotLoadRatio"
+            :has-team="mascotChipHasTeam"
+            :last-playback="mascotChipPlayback"
+            @download="forceMascotDownload"
           />
           <button
             type="button"
@@ -51,40 +76,11 @@
           </button>
         </div>
 
-        <section v-if="!showWaitingRoom && !showBreak && !showInterlude" class="manage-panel">
+        <section v-if="!showWaitingRoom && !showBreak" class="manage-panel">
           <div class="manage-panel__brand">
             <img :src="brand.wordmark" alt="Olimpub" />
           </div>
           <h1 class="manage-panel__title">{{ eventName }}</h1>
-        </section>
-
-        <section
-          v-if="mascotLoadVisible"
-          class="op-mascot-load"
-          :class="{ 'is-error': mascotLoadFailed }"
-          role="status"
-          aria-live="polite"
-        >
-          <p class="op-mascot-load__label">
-            <template v-if="mascotLoadFailed">
-              Plüss animációk nem tölthetők. A szerver vagy a CDN még nincs beállítva.
-            </template>
-            <template v-else-if="mascotLoadTotal > 0">
-              Plüss animációk letöltése…
-              <strong>{{ mascotLoadDone }}</strong> / {{ mascotLoadTotal }}
-            </template>
-            <template v-else>Plüss animációk előkészítése…</template>
-          </p>
-          <q-linear-progress
-            v-if="!mascotLoadFailed"
-            :indeterminate="mascotLoadTotal < 1"
-            :value="mascotLoadRatio"
-            color="amber-5"
-            track-color="grey-9"
-            rounded
-            size="10px"
-            aria-hidden="true"
-          />
         </section>
 
         <section v-if="accessBlocked" class="op-player-denied" role="alert">
@@ -95,16 +91,6 @@
           </p>
           <button type="button" class="op-player-denied__btn" @click="rejoin">Újracsatlakozás</button>
         </section>
-        <OpPlayerInterludeVerdict
-          v-else-if="showInterlude"
-          :key="`interlude-${interludeKey}`"
-          :verdict="interludeVerdict"
-          :correct-text="interludeInfo?.correctText || ''"
-          :type-label="interludeInfo?.nextTypeLabel || ''"
-          :position="interludeInfo?.questionNo || null"
-          :total="interludeInfo?.roundQuestionCount || null"
-          :topic="interludeInfo?.topic || ''"
-        />
         <OpPlayerBreak
           v-else-if="showBreak"
           :type-label="breakInfo?.typeLabel || ''"
@@ -167,6 +153,7 @@ import {
   parseOpUtcMs,
   previewModelFromQuestion,
   teamsFromKabalaIds,
+  type OpEventQuestion,
 } from '../opData';
 import { readOpNextCue } from '../opDisplayChannel';
 import {
@@ -179,14 +166,17 @@ import {
 } from '../constants';
 import { resolveOpMediaUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
-import { useOpMascotPack } from '../useOpMascotPack';
+import { mosaicTrace, mosaicTraceEqId, mosaicTraceStateVersion } from '../opMosaicTrace';
+import { useOpMascotPack, type OpMascotPackStatusExtended } from '../useOpMascotPack';
+import type { OpMascotPlaybackOutcome } from '../components/OpMascotVideo.vue';
+import { readSubmitAnswerVerdict } from '../opLocalGrade';
 import { eventLiveJoinDenied } from 'src/services/signalrService';
 import OpPlayerBreak from '../components/OpPlayerBreak.vue';
-import OpPlayerInterludeVerdict from '../components/OpPlayerInterludeVerdict.vue';
 import OpPlayerLobby from '../components/OpPlayerLobby.vue';
 import OpPlayerWaitingRoom from '../components/OpPlayerWaitingRoom.vue';
 import OpPlayerMosaic from '../components/OpPlayerMosaic.vue';
 import OpPlayerStage from '../components/OpPlayerStage.vue';
+import OpMascotStatusChip from '../components/OpMascotStatusChip.vue';
 import { useAuthStore } from 'src/stores/auth';
 import { useEventStore, type EnterableEventRole } from 'src/stores/event';
 import { useMasterDataStore } from 'src/stores/masterData';
@@ -206,6 +196,38 @@ const masterDataStore = useMasterDataStore();
 const store = useOlimpubStore();
 const mascotPack = useOpMascotPack();
 const mascotPackTeamKey = ref('');
+const lastMascotPlayback = ref<{
+  reaction: string;
+  outcome: OpMascotPlaybackOutcome;
+  reason?: string;
+  at: number;
+} | null>(null);
+
+function mascotPackIsPlayable(status: OpMascotPackStatusExtended) {
+  return status === 'ready' || status === 'partial';
+}
+
+const mascotChipPlayback = computed(() => {
+  const row = lastMascotPlayback.value;
+  if (!row) return null;
+  return { outcome: row.outcome, reason: row.reason };
+});
+
+function onMascotPlayback(payload: {
+  reaction: string;
+  outcome: OpMascotPlaybackOutcome;
+  reason?: string;
+}) {
+  const entry = { ...payload, at: Date.now() };
+  lastMascotPlayback.value = entry;
+  console.info('[OP mascot]', {
+    reaction: entry.reaction,
+    outcome: entry.outcome,
+    reason: entry.reason,
+    packStatus: mascotPack.status.value,
+    readiness: mascotPack.readiness.value,
+  });
+}
 
 const eventId = computed(() => String(route.params.id));
 const numericEventId = computed(() => nullableNumericId(eventId.value));
@@ -469,6 +491,7 @@ const idleScreen = ref<'break' | 'wait' | ''>('');
 const lastBreak = ref<typeof nextBreak.value>(null);
 
 const showBreak = computed(() => {
+  if (lockShown.value) return false;
   if (myTeamId.value == null) return false;
   if (qmOnCatalog()) return false;
   if (playPhase.value === 'ended' || playPhase.value === 'ceremony') return false;
@@ -478,41 +501,176 @@ const showBreak = computed(() => {
 
 const breakInfo = computed(() => (questionIsActive() ? lastBreak.value : nextBreak.value));
 
-/**
- * Interlude (lezárt kérdés összefoglaló): a szerver Screen = 'interlude' állapotában a szünet-képernyő helyett a játékos
- * saját eredménye látszik. A helyességet kizárólag a szerver adja (OpLive.MyAnswerCorrect), a kliens nem ítél.
- */
-const showInterlude = computed(() => {
-  if (myTeamId.value == null) return false;
+/** Beküldés / leállítás után zárolt eredmény-képernyő — nincs gamer interlude (§7.4). */
+type ResultLock = {
+  eventQuestionId: number;
+  verdict: 'ok' | 'bad' | 'skip' | 'pending';
+  animPick: number;
+};
+const resultLock = ref<ResultLock | null>(null);
+const submittedEqIds = ref(new Set<number>());
+/** Mozaik: a kérdésre már született helyes döntés (Op.MosaicJudge) — a Stop pingig nem lehet újra tippelni. */
+const mosaicDecidedEqId = ref<number | null>(null);
+let pendingVerdictReloadTimer: number | null = null;
+
+const postVerdictForStage = computed(() => {
+  const lock = resultLock.value;
+  const focus = focusedQuestion.value?.id;
+  if (!lock || focus == null || lock.eventQuestionId !== focus) return null;
+  /* `pending`: a stage a saját „Elküldve” állapotát mutatja, amíg nincs verdikt. */
+  return lock.verdict === 'pending' ? null : lock.verdict;
+});
+
+/** „Következő kérdés” blokk a zárolt eredményképernyőn (aktív kérdés alatt is: szerver Next* mezők). */
+const resultNextInfo = computed(() => {
+  const br = nextBreak.value;
+  if (br && (br.position != null || br.typeLabel)) {
+    return { position: br.position, total: br.total, typeLabel: br.typeLabel, topic: br.topic };
+  }
+  const live = game.value.live;
+  const position = live.NextQuestionNo ?? null;
+  const total = live.RoundQuestionCount ?? null;
+  const typeCode = String(live.NextTypeCode || '').trim();
+  const typeLabel =
+    typeCode && !isNoOptionsType(normalizeOpTypeCode(typeCode) || typeCode)
+      ? opTypeLabel(normalizeOpTypeCode(typeCode) || typeCode)
+      : '';
+  if (position == null && !typeLabel) return null;
+  return { position, total, typeLabel, topic: '' };
+});
+
+const resultMascotEnabled = computed(
+  () => mascotPackIsPlayable(mascotPack.status.value) && Boolean(resultLock.value)
+);
+
+const resultMascotVideo = computed(() => {
+  const lock = resultLock.value;
+  if (!lock || !mascotPackIsPlayable(mascotPack.status.value)) return null;
+  if (lock.verdict === 'pending') return null;
+  const reaction =
+    lock.verdict === 'ok' ? 'correct' : lock.verdict === 'bad' ? 'wrong' : 'waiting';
+  return mascotPack.pickReactionBlobUrl(reaction, lock.animPick);
+});
+
+function armResultLock(eventQuestionId: number, verdict: 'ok' | 'bad' | 'skip' | 'pending') {
+  if (isMosaicQuestion(focusedQuestion.value)) {
+    console.info('[OP mosaic]', { step: 'lock verdict', eventQuestionId, verdict });
+  }
+  resultLock.value = {
+    eventQuestionId,
+    verdict,
+    animPick: Math.floor(Math.random() * 3),
+  };
+}
+
+function clearResultLock() {
+  resultLock.value = null;
+  mosaicDecidedEqId.value = null;
+  submittedEqIds.value = new Set();
+  if (pendingVerdictReloadTimer != null) {
+    window.clearTimeout(pendingVerdictReloadTimer);
+    pendingVerdictReloadTimer = null;
+  }
+}
+
+/** Azok a kérdések, amelyeket ez a telefon ténylegesen futni látott — csak ezeknél lehet „Nem válaszoltál”. */
+const seenActiveEqIds = ref(new Set<number>());
+
+/** A zár csak akkor számít (és nyomja el a váróterem / szünet képernyőt), ha a kérdésoldal tényleg ki is rajzolódik. */
+const lockShown = computed(() => {
+  const lock = resultLock.value;
+  if (!lock) return false;
   if (qmOnCatalog()) return false;
   if (playPhase.value === 'ended' || playPhase.value === 'ceremony') return false;
-  const live = game.value.live;
-  if (String(live.Screen || '').toLowerCase() !== 'interlude') return false;
-  if (live.InterludeEventQuestionID == null) return false;
-  return !questionIsActive();
+  if (!liveInRound()) return false;
+  if (focusedQuestion.value?.id !== lock.eventQuestionId) return false;
+  /* A kiesett (rosszul tippelő) csapat Mozaiknál is látja a saját „Helytelen válasz” eredményét. */
+  return !mosaicOut.value || isMosaicQuestion(focusedQuestion.value);
 });
-const interludeInfo = computed(() => game.value.live.Interlude || null);
-const interludeKey = computed(() => game.value.live.InterludeEventQuestionID ?? 0);
-const interludeVerdict = computed<'ok' | 'bad' | 'skip'>(() => {
-  const live = game.value.live;
-  if (!live.MyAnswerSubmitted) return 'skip';
-  if (live.MyAnswerCorrect === true) return 'ok';
-  if (live.MyAnswerCorrect === false) return 'bad';
-  return 'skip';
-});
+
+watch(
+  () => store.lastPingAction,
+  (action) => {
+    if (
+      action === 'Op.StartQuestion' ||
+      action === 'Op.NextQuestion' ||
+      action === 'Op.ReopenQuestion' ||
+      action === 'Op.StartExtraQuestion'
+    ) {
+      clearResultLock();
+    } else if (
+      action === 'Op.EventReset' ||
+      action === 'Op.ResetRound' ||
+      action === 'Op.ResetExtra' ||
+      action === 'Op.CloseRound' ||
+      action === 'Op.StopExtra'
+    ) {
+      clearResultLock();
+      seenActiveEqIds.value = new Set();
+    } else if (action === 'Op.SetPlayerFace' && playerFace() === 'idle') {
+      clearResultLock();
+      seenActiveEqIds.value = new Set();
+    }
+  }
+);
+
+watch(
+  () => playerFace(),
+  (face) => {
+    if (face === 'idle') {
+      clearResultLock();
+      seenActiveEqIds.value = new Set();
+    }
+  }
+);
+
+watch(
+  () =>
+    [
+      String(game.value.live.QuestionStatus || '').toLowerCase(),
+      game.value.live.ActiveEventQuestionID ?? game.value.live.FocusedEventQuestionID ?? null,
+    ] as const,
+  ([status, eqId]) => {
+    if (eqId == null) return;
+    if (status === 'active') {
+      if (!seenActiveEqIds.value.has(eqId)) {
+        const next = new Set(seenActiveEqIds.value);
+        next.add(eqId);
+        seenActiveEqIds.value = next;
+      }
+      return;
+    }
+    if (status !== 'stopped') return;
+    /* „Nem válaszoltál” csak ha a kérdés ezen a telefonon futott, és csapattal játszunk — oldalbetöltéskor,
+       resetkor vagy kívülről érkező „stopped” állapotnál nincs zár (marad a váróterem / szünet). */
+    if (!seenActiveEqIds.value.has(eqId) || myTeamId.value == null) return;
+    if (resultLock.value?.eventQuestionId === eqId) return;
+    if (submittedEqIds.value.has(eqId)) return;
+    /* Mozaiknál nincs beküldés (Op.MosaicBuzz a tipp): a „Nem válaszoltál” nem értelmezhető. A tippelő csapat
+       eredményét az Op.MosaicJudge ping adja, a többiek a kérdés végén a szokásos szünet / váró képernyőre kerülnek. */
+    const stoppedRow = game.value.questions.find((row) => row.id === eqId) ?? null;
+    if (isMosaicQuestion(stoppedRow)) {
+      console.info('[OP mosaic]', { step: 'skip lock suppressed (mosaic)', eqId });
+      return;
+    }
+    armResultLock(eqId, 'skip');
+  }
+);
 
 const showWaitingRoom = computed(
   () =>
+    !lockShown.value &&
     myTeamId.value != null &&
     (mosaicOut.value ||
       /* A kérdés elindult, de még nincs mit kirajzolni: ha a váróból jöttünk, a váróterem marad (nem a csapatválasztó). */
       (inQuestionGap.value && idleScreen.value !== 'break') ||
+      /* Van csapat, és nem fut sem kvíz, sem játék → váróterem (esemény-fázistól függetlenül;
+         csak a vége / eredményhirdetés marad a lobby „A játék véget ért” üzenetnél). */
       (!questionIsActive() &&
         !showBreak.value &&
         (qmOnCatalog() || !liveInRound()) &&
         playPhase.value !== 'ended' &&
-        playPhase.value !== 'ceremony' &&
-        playPhase.value !== 'before'))
+        playPhase.value !== 'ceremony'))
 );
 
 const waitingImage = computed(() =>
@@ -534,44 +692,68 @@ function manifestKeyForTeam(team: { KabalaID: number | null } | null): string | 
 const breakMascotPoster = computed(() => mascotPack.posterUrl.value || waitingImage.value);
 const breakMascotVideo = computed(() => mascotPack.waitingBlobUrl.value);
 const breakMascotVideoEnabled = computed(
-  () => mascotPack.status.value === 'ready' && Boolean(breakMascotVideo.value)
+  () => mascotPackIsPlayable(mascotPack.status.value) && Boolean(breakMascotVideo.value)
 );
 
-const mascotLoadActive = computed(() => mascotPack.status.value === 'loading');
-const mascotLoadFailed = computed(() => mascotPack.status.value === 'error');
-const mascotLoadVisible = computed(
-  () => mascotPack.status.value === 'loading' || mascotPack.status.value === 'error'
-);
+const mascotLoadVisible = computed(() => mascotPack.status.value === 'loading');
+const mascotChipHasTeam = computed(() => myTeamId.value != null);
 const mascotLoadDone = computed(() => mascotPack.loadDone.value);
 const mascotLoadTotal = computed(() => mascotPack.loadTotal.value);
 const mascotLoadRatio = computed(() => mascotPack.loadRatio.value);
 
+async function forceMascotDownload() {
+  if (!myTeam.value || joining.value) return;
+  if (mascotPack.status.value === 'loading') return;
+  const resolved = await resolveManifestKeyForTeam(myTeam.value);
+  if (resolved) await mascotPack.invalidatePackForManifest(resolved);
+  mascotPackTeamKey.value = '';
+  mascotPack.resetPack('manual');
+  await syncMascotPackForTeam(myTeam.value, { force: true });
+}
+
 async function resolveManifestKeyForTeam(
   team: { KabalaID: number | null } | null
 ): Promise<string | null> {
+  if (!team) return null;
+  /* KabalaID ismert, de a katalógus még üres: ne töltsünk alapértelmezett manifesttel. */
+  if (team.KabalaID != null && store.kabalas.length === 0) return null;
   const fromKabala = manifestKeyForTeam(team);
   if (fromKabala) return fromKabala;
+  if (team.KabalaID != null) return null;
   const cfg = await resolveOpMascotsConfig();
   const fallback = cfg?.defaultManifestKey?.trim();
   return fallback || null;
 }
 
-async function syncMascotPackForTeam(team: { KabalaID: number | null; Name: string } | null) {
+async function syncMascotPackForTeam(
+  team: { KabalaID: number | null; Name: string } | null,
+  options?: { force?: boolean; resetReason?: string }
+) {
   if (!team) {
     mascotPackTeamKey.value = '';
-    mascotPack.resetPack();
+    mascotPack.resetPack(options?.resetReason || 'team-change');
     return;
   }
-  const quickManifest = manifestKeyForTeam(team);
-  const quickPackKey = `${team.KabalaID ?? 'x'}:${quickManifest ?? ''}`;
-  if (quickPackKey === mascotPackTeamKey.value && mascotPack.status.value === 'ready') return;
+  if (team.KabalaID != null && store.kabalas.length === 0) return;
 
-  mascotPack.markLoading();
   mascotPack.setPosterFallback(kabalaImageOf(team, store.kabalas, 'full'));
-  const manifestKey = await resolveManifestKeyForTeam(team);
-  const packKey = `${team.KabalaID ?? 'x'}:${manifestKey ?? ''}`;
-  mascotPackTeamKey.value = packKey;
-  await mascotPack.prefetchAllClips(manifestKey);
+  const resolvedManifestKey = await resolveManifestKeyForTeam(team);
+  if (!resolvedManifestKey) return;
+
+  const trimmed = resolvedManifestKey.trim();
+  const packStatus = mascotPack.status.value;
+  const sameManifest =
+    trimmed === mascotPackTeamKey.value && trimmed === (mascotPack.manifestKey.value || '');
+  if (
+    !options?.force &&
+    sameManifest &&
+    (packStatus === 'ready' || packStatus === 'partial' || packStatus === 'loading')
+  ) {
+    return;
+  }
+
+  mascotPackTeamKey.value = trimmed;
+  await mascotPack.prefetchAllClips(trimmed, options);
 }
 
 const teammates = computed(() => {
@@ -626,6 +808,14 @@ const focusedQuestion = computed(() => {
   return game.value.questions.find((row) => row.StatusCode === 'active') || null;
 });
 
+/* Elavult zár (a fókusz máshová került, pl. reset után) ne ragadjon be és ne hagyjon üres képernyőt. */
+watch(
+  () => [resultLock.value?.eventQuestionId ?? null, focusedQuestion.value?.id ?? null] as const,
+  ([lockEq, focusEq]) => {
+    if (lockEq != null && focusEq !== lockEq) clearResultLock();
+  }
+);
+
 function questionWindowSec(q: { TimeSec?: number; QuestionID?: number | null; TypeCode?: string; Prompt?: string; id?: number } | null) {
   if (q?.QuestionID != null) {
     const repo = game.value.repoQuestions.find((item) => item.id === q.QuestionID);
@@ -637,15 +827,25 @@ function questionWindowSec(q: { TimeSec?: number; QuestionID?: number | null; Ty
 }
 
 /** V2: a Mozaik egy `manual_display` forduló (a cím alapján elkülönítve a Karaoke-tól); az OpLive Extra* mezői üresek. */
-const mosaicLive = computed(() => {
-  const row = focusedQuestion.value;
+function isMosaicQuestion(row: OpEventQuestion | null | undefined) {
   if (!row) return false;
   const round = game.value.rounds.find((item) => item.id === row.RoundID);
   if (!round) return false;
   const title = round.TopicName || opQuestionTopic(row, game.value, store.topics);
   const code = normalizeRoundTypeCode(round.RoundTypeCode);
-  return stageMarkForRound(code, title) === 'EG2' && questionStatusOf(row) !== 'stopped';
+  return stageMarkForRound(code, title) === 'EG2';
+}
+
+const mosaicLive = computed(() => {
+  const row = focusedQuestion.value;
+  return isMosaicQuestion(row) && questionStatusOf(row) !== 'stopped';
 });
+
+function lockOnFocus() {
+  const lock = resultLock.value;
+  const focus = focusedQuestion.value?.id;
+  return Boolean(lock && focus != null && lock.eventQuestionId === focus);
+}
 
 const mosaicBusy = ref(false);
 const mosaicTipTeamId = ref<number | null>(null);
@@ -658,6 +858,8 @@ const mosaicResume = ref<{ at: number; leftSec: number } | null>(null);
 /** A friss tippet (saját vagy érkező Op.MosaicBuzz) ennyi ideig nem írja felül egy régebbi „play” Cast. */
 const MOSAIC_BUZZ_GRACE_MS = 4000;
 let lastMosaicBuzzAt = 0;
+/** Időmérés: a saját Op.MosaicBuzz kérés elküldésének ideje (t0), a visszaérkező ping-hez viszonyításhoz. */
+let ownBuzzSentAt = 0;
 
 let mosaicReleaseTimer: number | null = null;
 
@@ -718,9 +920,70 @@ function resolvePingTeamId() {
   return fromLobby?.id ?? null;
 }
 
-const showQuestionStage = computed(
-  () => questionStatusOf(focusedQuestion.value) === 'active' && !mosaicOut.value
-);
+const showQuestionStage = computed(() => {
+  if (mosaicOut.value && !(lockOnFocus() && isMosaicQuestion(focusedQuestion.value))) return false;
+  const focus = focusedQuestion.value;
+  const lock = resultLock.value;
+  if (lock && focus?.id === lock.eventQuestionId) {
+    if (qmOnCatalog() || playPhase.value === 'ended' || playPhase.value === 'ceremony' || !liveInRound()) {
+      return false;
+    }
+    return true;
+  }
+  return questionStatusOf(focus) === 'active';
+});
+
+function questionCounterForRow(q: OpEventQuestion | null): { no: number; total: number } {
+  if (!q) return { no: 0, total: 0 };
+  const live = game.value.live;
+
+  if (q.ExtraGameId) {
+    const extraQs = game.value.questions
+      .filter((row) => row.ExtraGameId === q.ExtraGameId)
+      .sort((a, b) => a.SortIndex - b.SortIndex || a.id - b.id);
+    const total = extraQs.length;
+    let no = q.SortIndex > 0 ? q.SortIndex : 0;
+    if (no < 1 && total > 0) {
+      const idx = extraQs.findIndex((row) => row.id === q.id);
+      if (idx >= 0) no = idx + 1;
+    }
+    if (no < 1 || total < 1 || no > total) return { no: 0, total: 0 };
+    return { no, total };
+  }
+
+  const roundId = q.RoundID;
+  if (roundId == null) return { no: 0, total: 0 };
+
+  const lock = resultLock.value;
+  const interlude = live.Interlude;
+  if (lock?.eventQuestionId === q.id && interlude?.questionNo && interlude.roundQuestionCount) {
+    const no = interlude.questionNo;
+    const total = interlude.roundQuestionCount;
+    if (no >= 1 && no <= total) return { no, total };
+  }
+
+  const serverTotal = live.RoundQuestionCount ?? null;
+  let total = serverTotal ?? 0;
+  let no = q.SortIndex > 0 ? q.SortIndex : 0;
+
+  const roundQs = game.value.questions
+    .filter((row) => row.RoundID === roundId && !row.ExtraGameId)
+    .sort((a, b) => a.SortIndex - b.SortIndex || a.id - b.id);
+
+  if (no < 1 && roundQs.length) {
+    const idx = roundQs.findIndex((row) => row.id === q.id);
+    if (idx >= 0) no = idx + 1;
+  }
+  if (!total && roundQs.length) total = roundQs.length;
+
+  if (no < 1 || total < 1 || no > total) return { no: 0, total: 0 };
+  return { no, total };
+}
+
+const stageQuestionCounter = computed(() => {
+  if (!showQuestionStage.value) return { no: 0, total: 0 };
+  return questionCounterForRow(focusedQuestion.value);
+});
 
 const manualStage = computed(() => {
   const row = focusedQuestion.value;
@@ -938,7 +1201,13 @@ const mosaicSort = computed(() => {
   return total > 0 ? `${index}/${total}` : String(index);
 });
 const mosaicCanTip = computed(
-  () => mosaicLive.value && showQuestionStage.value && !mosaicOut.value && !mosaicHold.value && !mosaicBusy.value
+  () =>
+    mosaicLive.value &&
+    showQuestionStage.value &&
+    !mosaicOut.value &&
+    !mosaicHold.value &&
+    !mosaicBusy.value &&
+    mosaicDecidedEqId.value !== (focusedQuestion.value?.id ?? null)
 );
 
 /* Az azonnali watch minden függőségét (mosaicOut, stageRendered) azok deklarációja UTÁN kell létrehozni,
@@ -1076,7 +1345,7 @@ watch(
     resetMosaicQuestion();
     idleScreen.value = '';
     lastBreak.value = null;
-    void syncMascotPackForTeam(null);
+    void syncMascotPackForTeam(null, { resetReason: 'store-reset' });
     void refreshLobby();
   }
 );
@@ -1097,6 +1366,15 @@ watch(
     }
     if (action === 'Op.MosaicBuzz') {
       lastMosaicBuzzAt = Date.now();
+      const buzz = store.lastBuzz;
+      mosaicTrace('player buzz ping handled', {
+        eqId: buzz?.eqId ?? null,
+        stateVersion: buzz?.stateVersion ?? null,
+        nickname: store.lastPingNickname,
+        teamName: store.lastPingTeamName,
+        pingReceivedAt: buzz?.receivedAt ?? null,
+        sinceOwnSendMs: ownBuzzSentAt ? Date.now() - ownBuzzSentAt : null,
+      });
       freezeMosaicClock(store.lastPingLeftMs != null ? store.lastPingLeftMs / 1000 : null);
       const teamId = resolvePingTeamId();
       if (teamId != null && mosaicOutTeamIds.value.includes(teamId)) return;
@@ -1135,13 +1413,38 @@ watch(
       return;
     }
     if (action === 'Op.MosaicJudge') {
-      const teamId = resolvePingTeamId();
-      if (store.lastPingCorrectFlg === true) {
+      const correct = store.lastPingCorrectFlg === true;
+      /* A tartott tippelő a reset előtt még ismert: ha a ping nem hordoz csapatot, ebből azonosítjuk. */
+      const heldTeamId = mosaicTipTeamId.value;
+      const heldUserId = mosaicTipUserId.value;
+      const teamId = resolvePingTeamId() ?? heldTeamId;
+      const row = focusedQuestion.value;
+      const mine =
+        (myTeamId.value != null && teamId != null && teamId === myTeamId.value) ||
+        (store.lastPingEventUserId != null && store.lastPingEventUserId === eventUserId.value) ||
+        (teamId == null && heldUserId != null && heldUserId === eventUserId.value);
+      console.info('[OP mosaic]', {
+        step: 'judge ping',
+        correct,
+        teamId,
+        teamName: store.lastPingTeamName,
+        mine,
+        eqId: row?.id ?? null,
+        status: row ? questionStatusOf(row) : null,
+      });
+      if (correct) {
         resetMosaicQuestion();
-        return;
+        mosaicDecidedEqId.value = row?.id ?? null;
+      } else {
+        markTeamOut(teamId, store.lastPingTeamName);
+        resumeMosaicClock(store.lastPingLeftMs != null ? store.lastPingLeftMs / 1000 : null);
       }
-      markTeamOut(teamId, store.lastPingTeamName);
-      resumeMosaicClock(store.lastPingLeftMs != null ? store.lastPingLeftMs / 1000 : null);
+      /* Csak a döntéssel érintett (tippelő) csapat kap eredmény-zárat: helyes → „Helyes válasz!”, helytelen →
+         „Helytelen válasz”. A sorrend a Stop pinghez képest tetszőleges: a zár felülírja az esetleges korábbit,
+         Mozaiknál pedig skip zár egyáltalán nem készül. */
+      if (mine && row && isMosaicQuestion(row)) {
+        armResultLock(row.id, correct ? 'ok' : 'bad');
+      }
     }
   }
 );
@@ -1227,9 +1530,25 @@ async function refreshLobby() {
   }
 }
 
+function schedulePendingVerdictReload(eqId: number) {
+  if (pendingVerdictReloadTimer != null) {
+    window.clearTimeout(pendingVerdictReloadTimer);
+    pendingVerdictReloadTimer = null;
+  }
+  const eventId = numericEventId.value;
+  if (eventId == null) return;
+  pendingVerdictReloadTimer = window.setTimeout(() => {
+    pendingVerdictReloadTimer = null;
+    if (resultLock.value?.eventQuestionId !== eqId || resultLock.value.verdict !== 'pending') return;
+    void store.loadGame(String(eventId)).catch(() => undefined);
+  }, 6000);
+}
+
 async function onSubmitted(payload: Record<string, unknown>) {
   const q = focusedQuestion.value;
   if (!q || numericEventId.value == null) return;
+  /* Mozaiknál nincs szöveges beküldés: a tipp az Op.MosaicBuzz, a döntés az Op.MosaicJudge. */
+  if (isMosaicQuestion(q)) return;
   if (questionStatusOf(q) !== 'active') return;
   if (q.ExtraGameId ? clockPaused.value : quizReading.value || answerPaused.value) return;
   const live = game.value.live;
@@ -1238,16 +1557,37 @@ async function onSubmitted(payload: Record<string, unknown>) {
   const cap = Math.max(1, questionWindowSec(q) || 20) * 1000;
   const started = (q.ExtraGameId ? startedAtMs.value : answerStartedMs.value) ?? clockAt.value;
   const elapsed = Math.max(0, Date.now() - (started ?? Date.now()));
+  const eqId = q.id;
+  const nextSubmitted = new Set(submittedEqIds.value);
+  nextSubmitted.add(eqId);
+  submittedEqIds.value = nextSubmitted;
+  /* A szerver az egyetlen igazság: indulás `pending`, ok/bad csak a submit válaszból. */
+  armResultLock(eqId, 'pending');
   try {
-    await submitOpAnswer(numericEventId.value, {
-      eventQuestionId: q.id,
+    const res = await submitOpAnswer(numericEventId.value, {
+      eventQuestionId: eqId,
       items: buildOpAnswerItems(q, payload),
       elapsedMs: Math.min(cap, Math.max(0, elapsed)),
       extra: Boolean(q.ExtraGameId),
     });
+    const fromHttp = readSubmitAnswerVerdict(res);
+    if (fromHttp && resultLock.value?.eventQuestionId === eqId) {
+      if (pendingVerdictReloadTimer != null) {
+        window.clearTimeout(pendingVerdictReloadTimer);
+        pendingVerdictReloadTimer = null;
+      }
+      resultLock.value = { ...resultLock.value, verdict: fromHttp };
+    } else if (!fromHttp && resultLock.value?.eventQuestionId === eqId) {
+      schedulePendingVerdictReload(eqId);
+    }
   } catch {
     submitFailed.value += 1;
-    /* a beküldés nem sikerült: a játékos újra próbálhatja (OpPlayerStage feloldja a zárat) */
+    if (resultLock.value?.eventQuestionId === eqId) clearResultLock();
+    else {
+      const roll = new Set(submittedEqIds.value);
+      roll.delete(eqId);
+      submittedEqIds.value = roll;
+    }
   }
 }
 
@@ -1256,13 +1596,31 @@ async function onBuzz() {
   mosaicBusy.value = true;
   lastMosaicBuzzAt = Date.now();
   const leftMs = Math.round(remainingSec.value * 1000);
+  const traceEqId = focusedQuestion.value?.id ?? null;
+  const traceNickname = nickname.value;
+  const t0 = mosaicTrace('buzz send (t0)', {
+    eqId: traceEqId,
+    nickname: traceNickname,
+    teamName: myTeam.value?.Name || '',
+    leftMs,
+  });
+  ownBuzzSentAt = t0;
   try {
-    await mosaicBuzzOp(numericEventId.value, focusedQuestion.value?.id ?? null, {
+    const response = await mosaicBuzzOp(numericEventId.value, traceEqId, {
       leftMs,
       teamId: myTeamId.value,
       teamName: myTeam.value?.Name || '',
-      nickname: nickname.value,
+      nickname: traceNickname,
       eventUserId: eventUserId.value,
+    });
+    const responseBody =
+      response && typeof response === 'object' ? (response as Record<string, unknown>) : null;
+    mosaicTrace('buzz http response', {
+      eqId: mosaicTraceEqId(responseBody) ?? traceEqId,
+      stateVersion: mosaicTraceStateVersion(responseBody),
+      nickname: traceNickname,
+      t0,
+      httpMs: Date.now() - t0,
     });
     /* A BE az első érvényes tippet fogadja el, a többit csendben eldobja (válasz mindkét esetben sikeres).
        Nyertest nem feltételezünk: az Op.MosaicBuzz ping jelzi, ki nyert. Ha a ping nem jön, a GET dönt. */
@@ -1273,6 +1631,7 @@ async function onBuzz() {
       }
     }
   } catch {
+    mosaicTrace('buzz http error', { eqId: traceEqId, nickname: traceNickname, t0, httpMs: Date.now() - t0 });
     if (mosaicTipTeamId.value == null) resetMosaicHold();
   } finally {
     mosaicBusy.value = false;
@@ -1299,7 +1658,7 @@ async function onLeaveTeam() {
     localTeamId.value = null;
     if (teamKey.value) localStorage.removeItem(teamKey.value);
     mascotPackTeamKey.value = '';
-    mascotPack.resetPack();
+    mascotPack.resetPack('team-change');
     store.dropOwnTeam(eventId.value, eventUserId.value);
     await store.loadGame(eventId.value);
   } catch (error) {
@@ -1328,7 +1687,7 @@ async function onJoinTeam(teamId: number) {
   } catch (error) {
     joinError.value = readAxiosErrorMessage(error, 'A csapathoz csatlakozás nem sikerült.');
     mascotPackTeamKey.value = '';
-    mascotPack.resetPack();
+    mascotPack.resetPack('team-change');
   } finally {
     joining.value = false;
   }
@@ -1358,9 +1717,12 @@ watch(
 
 watch(
   () => [myTeamId.value, store.kabalas.length, joining.value] as const,
-  () => {
-    if (joining.value || myTeamId.value == null) return;
-    void syncMascotPackForTeam(myTeam.value);
+  ([teamId, kabalaCount, isJoining]) => {
+    if (isJoining || teamId == null) return;
+    const team = myTeam.value;
+    if (!team) return;
+    if (team.KabalaID != null && kabalaCount === 0) return;
+    void syncMascotPackForTeam(team);
   },
   { immediate: true }
 );
@@ -1405,7 +1767,6 @@ watch(
 onUnmounted(() => {
   if (tick != null) window.clearInterval(tick);
   stopGapPolling();
-  mascotPack.resetPack();
   store.stopPlayerSync(eventId.value);
 });
 </script>
@@ -1435,37 +1796,13 @@ onUnmounted(() => {
 
 .op-player-bar {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin-bottom: 10px;
   position: relative;
   z-index: 2;
-}
-
-.op-mascot-load {
-  margin: 0 0 14px;
-  padding: 12px 14px 14px;
-  border-radius: 14px;
-  background: rgba(0, 0, 0, 0.28);
-  border: 1px solid rgba(245, 185, 66, 0.35);
-}
-
-.op-mascot-load.is-error {
-  border-color: rgba(251, 113, 133, 0.45);
-  background: rgba(251, 113, 133, 0.12);
-}
-
-.op-mascot-load__label {
-  margin: 0 0 10px;
-  font-size: 14px;
-  font-weight: 700;
-  color: rgba(255, 248, 242, 0.92);
-}
-
-.op-mascot-load__label strong {
-  color: #f5b942;
-  font-size: 16px;
 }
 
 .manage-panel {
@@ -1520,6 +1857,7 @@ onUnmounted(() => {
   line-height: 1.25;
   color: var(--op-cream);
   text-align: center;
+}
 
 .op-player-denied {
   display: grid;
@@ -1555,6 +1893,5 @@ onUnmounted(() => {
   color: #120c18;
   font-weight: 800;
   cursor: pointer;
-}
 }
 </style>

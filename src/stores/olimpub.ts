@@ -1,6 +1,13 @@
 import { defineStore } from 'pinia';
 import { isOpTextType } from 'src/modules/olimpub/constants';
 import {
+  mosaicTrace,
+  mosaicTraceEqId,
+  mosaicTraceLiveEqId,
+  mosaicTraceServerAt,
+  mosaicTraceStateVersion,
+} from 'src/modules/olimpub/opMosaicTrace';
+import {
   fetchOpEvent,
   fetchOpMaster,
   fetchOpQuestions,
@@ -139,6 +146,13 @@ export const useOlimpubStore = defineStore('olimpub', {
       teamId: number | null;
       eventUserId: number | null;
       leftMs: number | null;
+      /** Időmérés (csak naplózáshoz): a ping érkezése (Date.now()), kérdés-azonosító, StateVersion, szerver időbélyeg. */
+      receivedAt?: number;
+      eqId?: number | null;
+      /** Honnan van az `eqId`: a ping törzséből, vagy (ha ott nincs) az élő állapotból (ActiveExtraQuestionID / ActiveEventQuestionID). */
+      eqIdSource?: 'ping' | 'live' | null;
+      stateVersion?: number | null;
+      serverAt?: number | null;
     } | null,
     lastPingAction: '',
     lastPingEventId: null as number | null,
@@ -212,7 +226,30 @@ export const useOlimpubStore = defineStore('olimpub', {
     },
     notePing(eventId: number | string | null, action = '', payload: Record<string, unknown> | null = null) {
       const body = payload && typeof payload === 'object' ? payload : {};
-      if (isDuplicatePing(pingKey(eventId, action, body))) return;
+      const duplicatePing = isDuplicatePing(pingKey(eventId, action, body));
+      let buzzReceivedAt = 0;
+      let buzzServerAt: number | null = null;
+      if (action === 'Op.MosaicBuzz') {
+        /* Időmérés: a ping megérkezése ezen a kliensen (telefon / kijelző / QM). Az `eqId` + `stateVersion` + `nickname`
+           azonosítja ugyanazt a tippet a különböző eszközök konzolján. */
+        const server = mosaicTraceServerAt(body);
+        buzzServerAt = server?.ms ?? null;
+        const liveEqId = eventId != null && eventId !== '' ? mosaicTraceLiveEqId(this.getGame(eventId).live) : null;
+        buzzReceivedAt = mosaicTrace('ping Op.MosaicBuzz received', {
+          eventId,
+          eqId: mosaicTraceEqId(body) ?? liveEqId,
+          eqIdSource: mosaicTraceEqId(body) != null ? 'ping' : liveEqId != null ? 'live' : null,
+          stateVersion: mosaicTraceStateVersion(body),
+          nickname: String(body.Nickname ?? body.nickname ?? ''),
+          teamName: String(body.TeamName ?? body.teamName ?? ''),
+          duplicate: duplicatePing,
+          serverAtKey: server?.key ?? null,
+          serverAt: buzzServerAt,
+          serverToClientMs: buzzServerAt != null ? Date.now() - buzzServerAt : null,
+          bodyKeys: Object.keys(body),
+        });
+      }
+      if (duplicatePing) return;
       const key = eventId != null && eventId !== '' ? String(eventId) : '';
       /* Mindenkit kiléptettek: a helyi tagok azonnal törlődnek (az üres GET-válasz egyébként nem írná felül őket). */
       if (key && action === 'Op.ClearTeamMembers') this.clearTeamMembers(key);
@@ -270,6 +307,8 @@ export const useOlimpubStore = defineStore('olimpub', {
       const userId = Number(body.EventUserID ?? body.eventUserID ?? body.EventUserId ?? body.UserID);
       this.lastPingEventUserId = Number.isFinite(userId) && userId > 0 ? userId : null;
       if (action === 'Op.MosaicBuzz') {
+        const pingEqId = mosaicTraceEqId(body);
+        const buzzLiveEqId = pingEqId == null ? mosaicTraceLiveEqId(prevGame?.live) : null;
         this.lastBuzz = {
           eventId: eventId != null ? Number(eventId) : null,
           nickname: this.lastPingNickname,
@@ -277,6 +316,11 @@ export const useOlimpubStore = defineStore('olimpub', {
           teamId: this.lastPingTeamId,
           eventUserId: this.lastPingEventUserId,
           leftMs: this.lastPingLeftMs,
+          receivedAt: buzzReceivedAt || Date.now(),
+          eqId: pingEqId ?? buzzLiveEqId,
+          eqIdSource: pingEqId != null ? 'ping' : buzzLiveEqId != null ? 'live' : null,
+          stateVersion: mosaicTraceStateVersion(body),
+          serverAt: buzzServerAt,
         };
         this.buzzSeq += 1;
       }
@@ -298,6 +342,7 @@ export const useOlimpubStore = defineStore('olimpub', {
         action === 'Op.CastDisplay' ||
         action === 'Op.ShowLeaderboard' ||
         action === 'Op.ShowLobby' ||
+        action === 'Op.ShowInterlude' ||
         action === 'Op.ShowTopics' ||
         action === 'Op.ShowDraw' ||
         isOpStartAction(action) ||
@@ -348,7 +393,13 @@ export const useOlimpubStore = defineStore('olimpub', {
                     ? this.lastPingHold
                     : Boolean(prevGame?.live.ClockPaused);
       const baseGame = prevGame || this.getGame(eventId as number | string);
-      const sheetId = Number(body.EventQuestionID ?? body.QuestionID ?? body.QuestionId);
+      const sheetId = Number(
+        body.EventQuestionID ??
+          body.QuestionID ??
+          body.QuestionId ??
+          body.ExtraQuestionID ??
+          body.ExtraQuestionId
+      );
       const sheetPrompt = String(body.Prompt ?? body.prompt ?? '').trim();
       /* A játékos GET-je a pending kérdéssort nem adja, ezért az indító pingből építünk egy sort:
          a kérdés ugyanabban a pillanatban kirajzolható, nem kell köztes képernyő a következő GET-ig. */
@@ -436,7 +487,9 @@ export const useOlimpubStore = defineStore('olimpub', {
               : baseGame.live.ActiveEventQuestionID,
           QuestionStatus: isOpStartAction(action)
             ? 'active'
-            : action === 'Op.StopQuestion' || action === 'Op.StopExtraQuestion'
+            : action === 'Op.StopQuestion' ||
+                action === 'Op.StopExtraQuestion' ||
+                action === 'Op.ShowInterlude'
               ? 'stopped'
               : baseGame.live.QuestionStatus,
           AnswerStartedAtUtc:
@@ -451,11 +504,30 @@ export const useOlimpubStore = defineStore('olimpub', {
               ? 'results'
               : action === 'Op.ShowLobby'
                 ? 'lobby'
-                : action === 'Op.ShowTopics'
-                  ? 'topics'
-                  : action === 'Op.ShowDraw'
-                    ? 'draw'
-                    : prevGame?.live.Screen || '',
+                : action === 'Op.ShowInterlude'
+                  ? 'interlude'
+                  : action === 'Op.ShowTopics'
+                    ? 'topics'
+                    : action === 'Op.ShowDraw'
+                      ? 'draw'
+                      : prevGame?.live.Screen || '',
+          InterludeEventQuestionID:
+            action === 'Op.ShowInterlude' && Number.isFinite(sheetId) && sheetId > 0
+              ? sheetId
+              : baseGame.live.InterludeEventQuestionID,
+          Interlude:
+            action === 'Op.ShowInterlude'
+              ? {
+                  correctText:
+                    body.ShowCorrect === false || body.showCorrect === false
+                      ? ''
+                      : String(body.CorrectAnswerText ?? body.correctAnswerText ?? '').trim(),
+                  nextTypeLabel: String(body.NextTypeLabel ?? body.nextTypeLabel ?? '').trim(),
+                  questionNo: Number(body.QuestionNo ?? body.questionNo) || 0,
+                  roundQuestionCount: Number(body.RoundQuestionCount ?? body.roundQuestionCount) || 0,
+                  topic: String(body.TopicName ?? body.topicName ?? body.Title ?? body.title ?? '').trim(),
+                }
+              : baseGame.live.Interlude,
           ClockLeftMs:
             this.lastPingLeftMs != null &&
             (action === 'Op.MosaicBuzz' ||
@@ -477,13 +549,18 @@ export const useOlimpubStore = defineStore('olimpub', {
               ? ''
               : action === 'Op.CastDisplay' && clockPhase
                 ? this.lastPingNickname
-                : this.lastPingNickname || prevGame?.live.MosaicTipName || '',
+                : action === 'Op.MosaicBuzz'
+                  ? this.lastPingNickname || prevGame?.live.MosaicTipName || ''
+                  : /* Más ping (Join, Presence, React…) is hordozhat Nickname-et: az nem tippelő. */
+                    prevGame?.live.MosaicTipName || '',
           MosaicTipTeam:
             action === 'Op.MosaicJudge' || isOpStartAction(action)
               ? ''
               : action === 'Op.CastDisplay' && clockPhase
                 ? this.lastPingTeamName
-                : this.lastPingTeamName || prevGame?.live.MosaicTipTeam || '',
+                : action === 'Op.MosaicBuzz'
+                  ? this.lastPingTeamName || prevGame?.live.MosaicTipTeam || ''
+                  : prevGame?.live.MosaicTipTeam || '',
           MosaicOutTeamIds: (() => {
             const prevOut = prevGame?.live.MosaicOutTeamIds || [];
             if (isOpStartAction(action) || action === 'Op.StartExtra') return [];
@@ -511,7 +588,8 @@ export const useOlimpubStore = defineStore('olimpub', {
         (action === 'Op.MosaicJudge' && this.lastPingCorrectFlg === false) ||
         (action === 'Op.CastDisplay' && (this.lastPingHold || clockPhase === 'paused' || clockPhase === 'play')) ||
         action === 'Op.StartClock' ||
-        action === 'Op.PauseQuestion')
+        action === 'Op.PauseQuestion' ||
+        action === 'Op.ShowInterlude')
       ) {
         return;
       }
