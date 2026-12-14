@@ -10,7 +10,7 @@
       <header class="op-rules__top">
         <p class="op-rules__kicker">
           <span class="op-rules__kicker-icon" aria-hidden="true">
-            <q-icon :name="headerIcon" size="1em" aria-hidden="true" />
+            <q-icon :name="resolveOpRulesIcon(headerIcon)" size="1em" aria-hidden="true" />
           </span>
           <span class="op-rules__kicker-text">{{ titleText }}</span>
         </p>
@@ -20,7 +20,7 @@
       <div v-if="safeTiles.length" class="op-rules__tiles" :class="`has-${safeTiles.length}`">
         <article v-for="(tile, i) in safeTiles" :key="`tile-${i}`" class="op-rules__tile">
           <span v-if="tile.icon" class="op-rules__tile-icon" aria-hidden="true">
-            <q-icon :name="tile.icon" size="1em" aria-hidden="true" />
+            <q-icon :name="resolveOpRulesIcon(tile.icon)" size="1em" aria-hidden="true" />
           </span>
           <b v-if="tile.value" class="op-rules__tile-value">{{ tile.value }}</b>
           <span class="op-rules__tile-label">{{ tile.label }}</span>
@@ -32,7 +32,7 @@
         <ul v-if="safeBadges.length" class="op-rules__badges">
           <li v-for="(badge, i) in safeBadges" :key="`badge-${i}`" class="op-rules__badge">
             <span v-if="badge.icon" class="op-rules__badge-icon" aria-hidden="true">
-              <q-icon :name="badge.icon" size="1em" aria-hidden="true" />
+              <q-icon :name="resolveOpRulesIcon(badge.icon)" size="1em" aria-hidden="true" />
             </span>
             <span class="op-rules__badge-label">{{ badge.label }}</span>
             <b v-if="badge.value" class="op-rules__badge-value">{{ badge.value }}</b>
@@ -41,7 +41,7 @@
 
         <div v-if="safePlaces.length" class="op-rules__podium">
           <p v-if="podiumHeading" class="op-rules__podium-heading">
-            <q-icon name="sym_r_emoji_events" size="1em" aria-hidden="true" />
+            <q-icon :name="resolveOpRulesIcon('sym_r_emoji_events')" size="1em" aria-hidden="true" />
             <span>{{ podiumHeading }}</span>
           </p>
           <ul class="op-rules__places">
@@ -55,7 +55,7 @@
               <span class="op-rules__points">{{ p.points }}</span>
             </li>
             <li v-if="showTie" class="op-rules__tie" :title="TIE_TEXT">
-              <q-icon name="sym_r_equal" size="1em" aria-hidden="true" />
+              <q-icon :name="resolveOpRulesIcon('sym_r_equal')" size="1em" aria-hidden="true" />
               <span class="op-rules__sr">{{ TIE_TEXT }}</span>
             </li>
           </ul>
@@ -67,7 +67,7 @@
           <q-icon
             v-if="i > 0"
             class="op-rules__flow-arrow"
-            name="sym_r_arrow_forward"
+            :name="resolveOpRulesIcon('sym_r_arrow_forward')"
             size="1em"
             aria-hidden="true"
           />
@@ -75,7 +75,7 @@
             <q-icon
               v-if="step.icon"
               class="op-rules__flow-icon"
-              :name="step.icon"
+              :name="resolveOpRulesIcon(step.icon)"
               size="1em"
               aria-hidden="true"
             />
@@ -123,6 +123,7 @@
  *   }
  */
 import { computed } from 'vue';
+import { resolveOpRulesIcon } from '../opRulesIcons';
 
 export interface OpRulesBadge {
   /** Material Symbols név (`sym_r_...`). */
@@ -365,6 +366,17 @@ function placeClass(place: number): string {
 
 .op-rules__kicker-icon :deep(.q-icon) {
   font-size: 1.05em;
+}
+
+.op-rules :deep(.q-icon svg) {
+  fill: currentColor;
+}
+
+/* Ismeretlen sym_r tartalék: ne villanjon a ligatúra-szöveg. */
+.op-rules :deep(.q-icon:not(:has(svg))) {
+  overflow: hidden;
+  width: 1em;
+  text-indent: -9999px;
 }
 
 .op-rules__kicker-text {
