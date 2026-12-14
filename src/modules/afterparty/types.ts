@@ -5,6 +5,32 @@ export type ApReactionValue = 'Like' | 'Dislike';
 export type ApWishStatus = 'Pending' | 'Accepted' | 'Rejected';
 export type ApCallerRole = 'dj' | 'audience' | 'display';
 export type ApWishChangeType = 'Created' | 'Voted' | 'Accepted' | 'Rejected';
+/** Kívánság szavazat: Like | Dislike | null (nincs / visszavonva). */
+export type ApWishVoteValue = 'Like' | 'Dislike';
+/** Katalógus / YouTube találat: hol szerepel már a szám. */
+export type ApAlreadyOn = 'Setlist' | 'Wishlist' | null;
+/** Kívánság eredete (Ap.SubmitWish `Source`). */
+export type ApWishOrigin = 'Catalog' | 'Deezer' | 'Manual';
+
+/** GET /api/ap/music/search találat (Deezer metaadat). */
+export interface ApMusicSearchItem {
+  Artist: string;
+  Title: string;
+  DurationSeconds: number | null;
+  /** Csak https:// borító, különben null. */
+  CoverUrl: string | null;
+  ExternalId: string;
+  AlreadyOn: ApAlreadyOn;
+}
+
+/** Ap.SubmitWish payload (vendég és tag). */
+export interface ApSubmitWishPayload {
+  Title?: string;
+  Artist?: string;
+  ExternalId?: string;
+  Source?: ApWishOrigin;
+  CatalogTrackId?: number;
+}
 
 /** DJ pult beállítások (Ap.UpdateSettings) */
 export interface ApDeskSettingsValue {
@@ -54,6 +80,8 @@ export interface ApSetlistItem {
   LocalFilePath: string | null;
   SpotifyTrackId: string | null;
   YouTubeVideoId: string | null;
+  /** Szöveges keresés a lokális audio workernek (`ytsearch1:`); videóazonosító nélküli, letöltésre váró tétel. */
+  AudioSearchQuery?: string | null;
   DurationSeconds?: number | null;
   WishVoteCount: number | null;
   MyReaction: ApReactionValue | null;
@@ -64,20 +92,30 @@ export interface ApWish {
   Id: number;
   SessionId: number | null;
   TrackId: number | null;
+  CatalogTrackId: number | null;
   RawQuery: string;
   SourceType: ApSourceType;
   SpotifyTrackId: string | null;
   YouTubeVideoId: string | null;
+  /** Külső azonosító (pl. `deezer:14879161`). */
+  ExternalId?: string | null;
+  /** A kérés eredete: Catalog | Deezer | Manual (régi / link alapú kérésnél null). */
+  Source?: ApWishOrigin | null;
   RequestedByUserId: number | null;
   RequestedByName: string;
   Status: ApWishStatus;
+  LikeCount: number;
+  DislikeCount: number;
+  /** LikeCount - DislikeCount (lehet negatív). */
+  Score: number;
+  /** Kompatibilitási mező, = Score. */
   VoteCount: number;
   ResolvedSetlistItemId: number | null;
   ResolvedSetlistStatus: string | null;
   CreatedAt: string;
   TrackTitle: string | null;
   TrackArtist: string | null;
-  MyVote: boolean;
+  MyVote: ApWishVoteValue | null;
   CanVote: boolean;
 }
 
@@ -94,6 +132,7 @@ export interface ApTrack {
   LocalFilePath: string | null;
   SpotifyTrackId: string | null;
   YouTubeVideoId: string | null;
+  AudioSearchQuery?: string | null;
   DurationSeconds: number | null;
   CreatedAt: string;
 }
@@ -122,6 +161,8 @@ export interface ApCatalogTrack {
   SourceFileName?: string | null;
   MediaBlobUrl?: string | null;
   InEventPool?: boolean;
+  /** Csak eseményhez kötött kérésnél: már a setlisten / kívánságlistán van-e. */
+  AlreadyOn?: ApAlreadyOn;
 }
 
 export interface ApPoolItem {
@@ -163,6 +204,19 @@ export interface ApEventSnapshot {
   Wishes: ApWish[];
   MyWishCount: number;
   StateVersion: number;
+  IsGuest: boolean;
+  GuestNickname: string;
+}
+
+/** POST /api/ap/guest/join eredménye. */
+export interface ApGuestJoinResult {
+  GuestId: number | null;
+  EventId: number;
+  DeviceId: string;
+  Nickname: string;
+  Token: string;
+  ExpiresAtUtc: string | null;
+  Rejoined: boolean;
 }
 
 export const AP_SOURCE_LABEL: Record<ApSourceType, string> = {

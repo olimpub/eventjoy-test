@@ -230,8 +230,13 @@
       </div>
     </div>
 
-    <!-- ============ SPOTIFY ============ -->
-    <div class="mx-panel mx-spotify" :class="{ 'is-on': spotifyConnected }">
+    <!-- AP_HIDE_SPOTIFY_UI: panel rejtve, a deck Spotify útvonalai megmaradnak. -->
+    <div
+      v-show="!AP_HIDE_SPOTIFY_UI"
+      class="mx-panel mx-spotify"
+      :class="{ 'is-on': spotifyConnected }"
+      :aria-hidden="AP_HIDE_SPOTIFY_UI"
+    >
       <svg class="mx-spotify__logo" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.6 14.4a.62.62 0 0 1-.86.2c-2.35-1.44-5.3-1.76-8.78-.97a.62.62 0 1 1-.28-1.21c3.8-.87 7.07-.5 9.7 1.11.3.18.39.57.22.87Zm1.23-2.72a.78.78 0 0 1-1.07.26c-2.69-1.65-6.79-2.13-9.97-1.16a.78.78 0 1 1-.45-1.49c3.63-1.1 8.15-.57 11.23 1.33.37.22.48.7.26 1.06Zm.1-2.83C14.7 8.94 9.4 8.77 6.33 9.7a.93.93 0 1 1-.54-1.78c3.52-1.07 9.38-.86 13.08 1.34a.93.93 0 0 1-.94 1.6Z" />
       </svg>
@@ -275,7 +280,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { AP_HIDE_YT_UI } from 'src/modules/afterparty/apFlags';
+import { AP_HIDE_SPOTIFY_UI, AP_HIDE_YT_UI } from 'src/modules/afterparty/apFlags';
 
 type DeckPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked' | 'error';
 type SlotPhase = DeckPhase | 'cued';

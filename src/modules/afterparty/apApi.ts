@@ -8,6 +8,7 @@ import {
   readApiReturnDescription,
   readApiReturnValue,
   readAxiosErrorMessage,
+  readAxiosHttpStatus,
   unwrapApiPayload,
 } from 'src/utils/apiPayload';
 import { isAxiosNetworkError } from 'src/utils/networkStatus';
@@ -20,15 +21,20 @@ import {
   readWish,
 } from './apState';
 import type {
+  ApAlreadyOn,
   ApCatalogLookupRow,
   ApCatalogLookups,
   ApCatalogSearchParams,
   ApCatalogTrack,
   ApEventSnapshot,
+  ApGuestJoinResult,
+  ApMusicSearchItem,
   ApPoolItem,
+  ApSubmitWishPayload,
   ApSourceType,
   ApTrack,
   ApWish,
+  ApWishVoteValue,
 } from './types';
 
 export const AP_TRACK_MAX_BYTES = 20 * 1024 * 1024;
@@ -73,14 +79,152 @@ export function guessApTrackTitleFromFileName(fileName: string): string {
   return base || 'Névtelen szám';
 }
 
+/** 409 AlreadyListed: a szám már a setlisten / kívánságlistán van. */
 export class ApDuplicateWishError extends Error {
-  existingWishId: number;
+  existingWishId: number | null;
+  existingSetlistItemId: number | null;
+  where: ApAlreadyOn;
 
-  constructor(message: string, existingWishId: number) {
+  constructor(
+    message: string,
+    existingWishId: number | null,
+    where: ApAlreadyOn = null,
+    existingSetlistItemId: number | null = null
+  ) {
     super(message);
     this.name = 'ApDuplicateWishError';
     this.existingWishId = existingWishId;
+    this.where = where;
+    this.existingSetlistItemId = existingSetlistItemId;
   }
+}
+
+/** 400 WishLimit: elérte a MaxWishesPerUser keretet. */
+export class ApWishLimitError extends Error {
+  maxWishes: number;
+  currentWishCount: number;
+
+  constructor(message: string, maxWishes: number, currentWishCount: number) {
+    super(message);
+    this.name = 'ApWishLimitError';
+    this.maxWishes = maxWishes;
+    this.currentWishCount = currentWishCount;
+  }
+}
+
+/** 429 / 503 YouTubeQuota: vendég rate limit vagy kimerült YouTube kvóta. */
+export class ApYouTubeQuotaError extends Error {
+  status: number | null;
+  retryAfterSeconds: number | null;
+
+  constructor(message: string, status: number | null, retryAfterSeconds: number | null) {
+    super(message);
+    this.name = 'ApYouTubeQuotaError';
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** GET /api/ap/music/search hiba: 429 MusicSearchRateLimited / 503 MusicSearchUnavailable. */
+export class ApMusicSearchError extends Error {
+  kind: 'rateLimited' | 'unavailable' | 'other';
+  retryAfterSeconds: number | null;
+  status: number | null;
+
+  constructor(
+    message: string,
+    kind: 'rateLimited' | 'unavailable' | 'other',
+    status: number | null,
+    retryAfterSeconds: number | null = null
+  ) {
+    super(message);
+    this.name = 'ApMusicSearchError';
+    this.kind = kind;
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** Általános AP hiba HTTP státusszal és strukturált `Code`-dal. */
+export class ApRequestError extends Error {
+  status: number | null;
+  code: string;
+
+  constructor(message: string, status: number | null, code = '') {
+    super(message);
+    this.name = 'ApRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** HTTP státusz akár axios hibából, akár ApRequestError-ból. */
+export function readApErrorStatus(error: unknown): number | null {
+  if (error instanceof ApRequestError) return error.status;
+  return readAxiosHttpStatus(error);
+}
+
+export type ApGuestJoinErrorCode = 'NicknameTaken' | 'InvalidNickname' | 'NotFound' | 'Other';
+
+/** POST /api/ap/guest/join hiba. */
+export class ApGuestJoinError extends Error {
+  code: ApGuestJoinErrorCode;
+  status: number | null;
+
+  constructor(message: string, code: ApGuestJoinErrorCode, status: number | null) {
+    super(message);
+    this.name = 'ApGuestJoinError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/** Az aktuális vendég token (X-Ap-Guest-Token). DJ / kivetítő hívásoknál üres. */
+let activeGuestToken = '';
+
+export function setApGuestToken(token: string | null | undefined) {
+  activeGuestToken = String(token || '').trim();
+}
+
+export function hasApGuestToken(): boolean {
+  return activeGuestToken !== '';
+}
+
+/** Vendég hívásnál: saját fejléc + a bejelentkezett JWT nem megy vele. */
+function guestRequestConfig(): { headers?: Record<string, string>; skipAuth?: boolean } {
+  if (!activeGuestToken) return {};
+  return { headers: { 'X-Ap-Guest-Token': activeGuestToken }, skipAuth: true };
+}
+
+function readApErrorCode(data: unknown): string {
+  return String(unwrapApiPayload(data).Code ?? '').trim();
+}
+
+function alreadyOnOf(value: unknown): ApAlreadyOn {
+  return value === 'Setlist' || value === 'Wishlist' ? value : null;
+}
+
+/** AlreadyListed / WishLimit hibák típusos kivétellé alakítása (toast nélkül, az oldal jeleníti meg). */
+function typedApError(data: unknown, message: string): Error | null {
+  const payload = unwrapApiPayload(data);
+  const code = readApErrorCode(data);
+  const existingWish = nullableNumericId(payload.ExistingWishId);
+  if (code === 'AlreadyListed' || existingWish != null) {
+    return new ApDuplicateWishError(
+      message,
+      existingWish,
+      alreadyOnOf(payload.Where),
+      nullableNumericId(payload.ExistingSetlistItemId)
+    );
+  }
+  if (code === 'WishLimit') {
+    return new ApWishLimitError(
+      message,
+      Number(payload.MaxWishesPerUser) || 0,
+      Number(payload.CurrentWishCount) || 0
+    );
+  }
+  return null;
 }
 
 function toastAp(message: string) {
@@ -96,14 +240,6 @@ function toastAp(message: string) {
   });
 }
 
-function existingWishIdOf(data: unknown): number | null {
-  const payload = unwrapApiPayload(data);
-  return (
-    nullableNumericId(payload.ExistingWishId) ??
-    nullableNumericId(asRecord(payload.Result2).ExistingWishId)
-  );
-}
-
 function failAp(data: unknown, fallback: string): never {
   const message = readApiReturnDescription(data) || fallback;
   toastAp(message);
@@ -116,35 +252,90 @@ export function readApEnvelope(data: unknown): Record<string, unknown> {
 
 export async function fetchApEvent(
   eventId: number,
-  options?: { displayToken?: string | null }
+  options?: { displayToken?: string | null; quiet?: boolean }
 ): Promise<ApEventSnapshot> {
+  const quiet = options?.quiet === true;
   const headers: Record<string, string> = {};
   const token = String(options?.displayToken || '').trim();
   if (token) headers['X-Pta-Display-Token'] = token;
+  const guest = guestRequestConfig();
+  if (guest.headers) Object.assign(headers, guest.headers);
   try {
     const response = await api.get(`/ap/event/${eventId}`, {
       headers,
       skipErrorNotify: true,
-      skipAuth: Boolean(token) && !localStorage.getItem('token'),
+      skipAuth: guest.skipAuth === true || (Boolean(token) && !localStorage.getItem('token')),
     });
-    if (readApiReturnValue(response.data) < 0) failAp(response.data, 'Az afterparty nem tölthető be.');
+    if (readApiReturnValue(response.data) < 0) {
+      if (quiet) throw new Error(readApiReturnDescription(response.data) || 'Az afterparty nem tölthető be.');
+      failAp(response.data, 'Az afterparty nem tölthető be.');
+    }
     return snapshotFrom(readApEnvelope(response.data), eventId);
   } catch (error) {
     if (error instanceof Error && error.message && !('response' in error)) throw error;
-    const status = (error as { response?: { status?: number; data?: unknown } })?.response?.status;
+    const status = readAxiosHttpStatus(error);
     const data = (error as { response?: { data?: unknown } })?.response?.data;
-    if (status === 409) {
-      const existing = existingWishIdOf(data);
-      if (existing != null) throw new ApDuplicateWishError(readApiReturnDescription(data), existing);
-    }
     if (isAxiosNetworkError(error)) {
-      toastAp('Nem sikerült kapcsolódni a szerverhez.');
+      if (!guest.headers && !quiet) toastAp('Nem sikerült kapcsolódni a szerverhez.');
       throw error;
     }
     const message = readAxiosErrorMessage(error, 'Az afterparty nem tölthető be.');
-    if (status !== 401) toastAp(message);
-    throw new Error(message);
+    if (status !== 401 && !guest.headers && !quiet) toastAp(message);
+    throw new ApRequestError(message, status, readApErrorCode(data));
   }
+}
+
+/** Vendég belépés / visszacsatlakozás (skipAuth). Az eszköz-azonosító alapján ugyanaz a token jön vissza. */
+export async function joinApGuest(
+  eventId: number,
+  deviceId: string,
+  nickname?: string | null
+): Promise<ApGuestJoinResult> {
+  const body: Record<string, unknown> = { EventId: eventId, DeviceId: deviceId };
+  const name = String(nickname || '').trim();
+  if (name) body.Nickname = name;
+  try {
+    const response = await api.post('/ap/guest/join', body, { skipAuth: true, skipErrorNotify: true });
+    if (readApiReturnValue(response.data) < 0) {
+      const description = readApiReturnDescription(response.data) || 'A belépés nem sikerült.';
+      throw new ApGuestJoinError(description, guestJoinCode(readApErrorCode(response.data)), null);
+    }
+    const payload = readApEnvelope(response.data);
+    const token = readApString(payload.GuestToken, payload.Token);
+    if (!token) throw new ApGuestJoinError('A belépés nem sikerült. Próbáld újra.', 'Other', null);
+    return {
+      GuestId: nullableNumericId(payload.GuestId),
+      EventId: nullableNumericId(payload.EventId) ?? eventId,
+      DeviceId: readApString(payload.DeviceId) || deviceId,
+      Nickname: readApString(payload.Nickname) || name,
+      Token: token,
+      ExpiresAtUtc: readApString(payload.ExpiresAtUtc) || null,
+      Rejoined: payload.Rejoined === true,
+    };
+  } catch (error) {
+    if (error instanceof ApGuestJoinError) throw error;
+    const status = readAxiosHttpStatus(error);
+    const data = (error as { response?: { data?: unknown } })?.response?.data;
+    const code = guestJoinCode(readApErrorCode(data), status);
+    const fallback =
+      code === 'NicknameTaken'
+        ? 'Ez a becenév már foglalt. Válassz másikat!'
+        : code === 'InvalidNickname'
+          ? 'A becenév 2 és 20 karakter közötti legyen.'
+          : code === 'NotFound'
+            ? 'Ez az esemény nem található.'
+            : 'A belépés nem sikerült. Próbáld újra.';
+    if (isAxiosNetworkError(error)) {
+      throw new ApGuestJoinError('Nincs kapcsolat a szerverrel. Ellenőrizd a hálózatot.', 'Other', null);
+    }
+    throw new ApGuestJoinError(readApiReturnDescription(data) || fallback, code, status);
+  }
+}
+
+function guestJoinCode(code: string, status: number | null = null): ApGuestJoinErrorCode {
+  if (code === 'NicknameTaken' || code === 'InvalidNickname') return code;
+  if (status === 404) return 'NotFound';
+  return 'Other';
 }
 
 export async function fetchApTrackUploadUrl(
@@ -302,6 +493,7 @@ export function readCatalogTrack(raw: unknown): ApCatalogTrack | null {
     if (altFile) row.SourceFileName = altFile;
   }
   if (typeof rec.InEventPool === 'boolean') row.InEventPool = rec.InEventPool;
+  if (Object.prototype.hasOwnProperty.call(rec, 'AlreadyOn')) row.AlreadyOn = alreadyOnOf(rec.AlreadyOn);
   if (Object.prototype.hasOwnProperty.call(rec, 'MediaBlobUrl')) {
     const blob = rec.MediaBlobUrl;
     row.MediaBlobUrl = blob === null || blob === undefined ? null : readApString(blob) || null;
@@ -372,7 +564,8 @@ export async function fetchApCatalog(
   if (params.skip != null) query.skip = params.skip;
   if (params.take != null) query.take = params.take;
   try {
-    const response = await api.get('/ap/catalog', { params: query, skipErrorNotify: true });
+    const guest = guestRequestConfig();
+    const response = await api.get('/ap/catalog', { params: query, skipErrorNotify: true, ...guest });
     if (readApiReturnValue(response.data) < 0) failAp(response.data, 'A zenei könyvtár nem tölthető be.');
     const payload = readApEnvelope(response.data);
     const total = readApCatalogTotal(payload);
@@ -384,7 +577,7 @@ export async function fetchApCatalog(
     if (error instanceof Error && !('response' in error)) throw error;
     const message = readAxiosErrorMessage(error, 'A zenei könyvtár nem tölthető be.');
     toastAp(message);
-    throw new Error(message);
+    throw new ApRequestError(message, readAxiosHttpStatus(error));
   }
 }
 
@@ -449,8 +642,90 @@ export type ApYouTubeSearchItem = {
   DurationSeconds: number | null;
   Duration: string | null;
   ThumbnailUrl: string | null;
+  /** Szerver által felismert előadó / cím (ha van). */
+  Artist: string;
+  ParsedTitle: string;
+  /** Hol szerepel már a szám az eseményen (Setlist | Wishlist | null). */
+  AlreadyOn: ApAlreadyOn;
 };
 
+/**
+ * Zenei metaadat-keresés (Deezer proxy) – vendég tokennel és tagként is. Hibák: ApMusicSearchError
+ * (429 rate limit, 503 nem elérhető), 401 → ApRequestError. Nem toastol: az oldal jeleníti meg.
+ */
+export async function searchApMusic(eventId: number, query: string, limit = 10): Promise<ApMusicSearchItem[]> {
+  const q = String(query || '').trim().slice(0, 100);
+  try {
+    const response = await api.get('/ap/music/search', {
+      params: { eventId, q, limit },
+      skipErrorNotify: true,
+      ...guestRequestConfig(),
+    });
+    if (readApiReturnValue(response.data) < 0) {
+      throw new ApMusicSearchError(
+        readApiReturnDescription(response.data) || 'A zenei keresés nem sikerült.',
+        'other',
+        null
+      );
+    }
+    const payload = asRecord(unwrapApiPayload(response.data));
+    const result = asRecord(payload.Result2 ?? payload);
+    const items = Array.isArray(result.Items) ? result.Items : [];
+    return items
+      .map((raw): ApMusicSearchItem | null => {
+        const rec = asRecord(raw);
+        const title = readApString(rec.Title);
+        if (!title) return null;
+        const cover = readApString(rec.CoverUrl);
+        const seconds = Number(rec.DurationSeconds);
+        const artist = readApString(rec.Artist);
+        const externalId = readApString(rec.ExternalId);
+        return {
+          Artist: artist,
+          Title: title,
+          DurationSeconds: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : null,
+          CoverUrl: /^https:\/\//i.test(cover) ? cover : null,
+          ExternalId: externalId,
+          AlreadyOn: alreadyOnOf(rec.AlreadyOn),
+        };
+      })
+      .filter((row): row is ApMusicSearchItem => row != null);
+  } catch (error) {
+    if (error instanceof ApMusicSearchError) throw error;
+    const status = readAxiosHttpStatus(error);
+    const data = (error as { response?: { data?: unknown } })?.response?.data;
+    const code = readApErrorCode(data);
+    const message = readAxiosErrorMessage(error, 'A zenei keresés nem sikerült.');
+    if (code === 'MusicSearchRateLimited' || status === 429) {
+      const retry = Number(unwrapApiPayload(data).RetryAfterSeconds);
+      throw new ApMusicSearchError(message, 'rateLimited', status, Number.isFinite(retry) && retry > 0 ? retry : null);
+    }
+    if (code === 'MusicSearchUnavailable' || status === 503) {
+      throw new ApMusicSearchError(message, 'unavailable', status);
+    }
+    if (status === 401) throw new ApRequestError(message, status, code);
+    if (isAxiosNetworkError(error)) throw new ApMusicSearchError(message, 'unavailable', null);
+    throw new ApMusicSearchError(message, 'other', status);
+  }
+}
+
+/** Ap.SubmitWish – vendég (X-Ap-Guest-Token) és tag. Hibák: ApDuplicateWishError / ApWishLimitError / ApRequestError. */
+export async function submitApWish(
+  eventId: number,
+  payload: ApSubmitWishPayload
+): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> = {};
+  const title = String(payload.Title || '').trim();
+  const artist = String(payload.Artist || '').trim();
+  if (title) body.Title = title;
+  if (artist) body.Artist = artist;
+  if (payload.ExternalId) body.ExternalId = payload.ExternalId;
+  if (payload.Source) body.Source = payload.Source;
+  if (payload.CatalogTrackId != null) body.CatalogTrackId = payload.CatalogTrackId;
+  return apChange(eventId, 'Ap.SubmitWish', body, { quiet: true });
+}
+
+/** DJ / szervező YouTube keresés (a vendég YouTube-keresés a backendben tiltott: 403 GuestYouTubeSearchDisabled). */
 export async function searchApYouTube(
   eventId: number,
   query: string,
@@ -484,14 +759,24 @@ export async function searchApYouTube(
           DurationSeconds: seconds,
           Duration: readApString(rec.Duration) || null,
           ThumbnailUrl: readApString(rec.ThumbnailUrl) || null,
+          Artist: readApString(rec.Artist),
+          ParsedTitle: readApString(rec.ParsedTitle),
+          AlreadyOn: alreadyOnOf(rec.AlreadyOn),
         };
       })
       .filter((row): row is ApYouTubeSearchItem => row != null);
   } catch (error) {
     if (error instanceof Error && !('response' in error)) throw error;
+    const status = readAxiosHttpStatus(error);
+    const data = (error as { response?: { data?: unknown } })?.response?.data;
     const message = readAxiosErrorMessage(error, 'A YouTube keresés sikertelen.');
+    if (readApErrorCode(data) === 'YouTubeQuota' || status === 429 || status === 503) {
+      const retry = Number(unwrapApiPayload(data).RetryAfterSeconds);
+      toastAp(message);
+      throw new ApYouTubeQuotaError(message, status, Number.isFinite(retry) && retry > 0 ? retry : null);
+    }
     toastAp(message);
-    throw new Error(message);
+    throw new ApRequestError(message, status, readApErrorCode(data));
   }
 }
 
@@ -606,34 +891,39 @@ export async function fetchApTracks(
 export async function apChange(
   eventId: number,
   action: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  options?: { quiet?: boolean }
 ): Promise<Record<string, unknown>> {
+  const quiet = options?.quiet === true;
   try {
     const response = await api.post(
       '/ap/session/change',
       { EventID: eventId, Action: action, Payload: payload },
-      { skipErrorNotify: true }
+      { skipErrorNotify: true, ...guestRequestConfig() }
     );
     if (readApiReturnValue(response.data) < 0) {
-      const existing = existingWishIdOf(response.data);
       const message = readApiReturnDescription(response.data) || 'A művelet sikertelen.';
-      if (existing != null) throw new ApDuplicateWishError(message, existing);
+      const typed = typedApError(response.data, message);
+      if (typed) throw typed;
+      // quiet: a hívó oldal barátságos üzenetet mutat (nincs nyers szerver-toast).
+      if (quiet) throw new ApRequestError(message, null, readApErrorCode(response.data));
       failAp(response.data, message);
     }
     return readApEnvelope(response.data);
   } catch (error) {
-    if (error instanceof ApDuplicateWishError) throw error;
+    if (error instanceof ApDuplicateWishError || error instanceof ApWishLimitError) throw error;
     if (error instanceof Error && !('response' in error) && error.message) throw error;
+    const status = readAxiosHttpStatus(error);
     const data = (error as { response?: { data?: unknown } })?.response?.data;
-    const existing = existingWishIdOf(data);
     const message = readAxiosErrorMessage(error, 'A művelet sikertelen.');
-    if (existing != null) throw new ApDuplicateWishError(message, existing);
+    const typed = typedApError(data, message);
+    if (typed) throw typed;
     if (isAxiosNetworkError(error)) {
-      toastAp('Nem sikerült kapcsolódni a szerverhez.');
+      if (!quiet) toastAp('Nem sikerült kapcsolódni a szerverhez.');
       throw error;
     }
-    toastAp(message);
-    throw new Error(message);
+    if (!quiet) toastAp(message);
+    throw new ApRequestError(message, status, readApErrorCode(data));
   }
 }
 
@@ -667,6 +957,7 @@ function readTrack(raw: unknown): ApTrack | null {
     LocalFilePath: item.LocalFilePath,
     SpotifyTrackId: item.SpotifyTrackId,
     YouTubeVideoId: item.YouTubeVideoId,
+    AudioSearchQuery: item.AudioSearchQuery ?? null,
     DurationSeconds: item.DurationSeconds ?? null,
     CreatedAt: String(rec.CreatedAt || ''),
   };
@@ -692,6 +983,8 @@ function snapshotFrom(payload: Record<string, unknown>, eventId: number): ApEven
     Wishes: wishes,
     MyWishCount: Number(payload.MyWishCount) || 0,
     StateVersion: session?.StateVersion || 0,
+    IsGuest: payload.IsGuest === true,
+    GuestNickname: readApString(payload.GuestNickname),
   };
 }
 
@@ -702,7 +995,7 @@ function readItems(raw: unknown, maps: null, role: ApEventSnapshot['CallerRole']
     .filter((row): row is NonNullable<typeof row> => row != null);
 }
 
-function readWishes(raw: unknown, votes: Record<number, boolean>, role: ApEventSnapshot['CallerRole']): ApWish[] {
+function readWishes(raw: unknown, votes: Record<number, ApWishVoteValue | null>, role: ApEventSnapshot['CallerRole']): ApWish[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .map((row) => readWish(row, votes, role))

@@ -117,7 +117,7 @@
         </div>
 
         <!-- ============ POOL ============ -->
-        <div v-else-if="mode === 'pool'" class="ad__pane">
+        <div v-else-if="mode === 'pool'" class="ad__pane ad__pane--scroll">
           <p class="ad__meta">{{ store.poolLoading ? 'Pool betöltése…' : `${poolRows.length} szám az esemény poolban` }}</p>
           <p v-if="!store.poolLoading && !poolRows.length" class="ad__empty">
             Az esemény poolja üres. A katalógusból vehetsz fel számokat.
@@ -162,17 +162,22 @@
         </div>
 
         <!-- ============ ÚJ SZÁM ============ -->
-        <div v-else class="ad__pane">
-          <p class="ad__meta">Alapértelmezett lejátszás: YouTube (a következő szám előtöltéssel).</p>
+        <div v-else-if="mode === 'new'" class="ad__pane ad__pane--scroll">
+          <p class="ad__meta">Alapértelmezett lejátszás: helyi katalógus / feltöltött hang (Local).</p>
           <form class="ad__form" @submit.prevent="createStreamTrack">
             <input v-model="streamDraft.Title" class="dk-field" required placeholder="Cím" />
             <input v-model="streamDraft.Artist" class="dk-field" placeholder="Előadó" />
-            <select v-model="streamDraft.SourceType" class="dk-field" aria-label="Forrás">
+            <select v-if="!AP_HIDE_YT_UI" v-model="streamDraft.SourceType" class="dk-field" aria-label="Forrás">
               <option value="YouTube">YT Music / YouTube</option>
-              <option value="Spotify">Spotify</option>
+              <option v-if="!AP_HIDE_SPOTIFY_UI" value="Spotify">Spotify</option>
               <option value="Text">Szöveg</option>
             </select>
-            <input v-model="streamDraft.Url" class="dk-field" placeholder="YouTube vagy Spotify link" />
+            <input
+              v-if="streamDraft.SourceType !== 'Text'"
+              v-model="streamDraft.Url"
+              class="dk-field"
+              :placeholder="streamDraft.SourceType === 'Spotify' ? 'Spotify link' : 'YouTube link'"
+            />
             <button type="submit" class="dk-btn dk-btn--accent" :disabled="busy || !streamDraft.Title.trim()">
               Hozzáadás a setlisthez
             </button>
@@ -225,6 +230,7 @@
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import { Notify, useQuasar } from 'quasar';
 import { decodeDisplayText } from 'src/utils/appVersions';
+import { AP_HIDE_SPOTIFY_UI, AP_HIDE_YT_UI } from 'src/modules/afterparty/apFlags';
 import { guessApTrackTitleFromFileName, validateApTrackFile } from 'src/modules/afterparty/apApi';
 import type { ApCatalogTrack, ApPoolItem, ApSourceType } from 'src/modules/afterparty/types';
 import { useAfterpartyStore } from 'src/stores/afterparty';
@@ -268,7 +274,7 @@ const draft = reactive({ Title: '', Artist: '' });
 const streamDraft = reactive({
   Title: '',
   Artist: '',
-  SourceType: 'YouTube' as ApSourceType,
+  SourceType: (AP_HIDE_YT_UI ? 'Text' : 'YouTube') as ApSourceType,
   Url: '',
 });
 
@@ -522,12 +528,20 @@ onBeforeUnmount(() => window.clearTimeout(catalogTimer));
 .ad__pane--catalog {
   flex: 1 1 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ad__pane--scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ad__list {
-  flex: 1 1 auto;
-  min-height: 160px;
-  max-height: min(52vh, 520px);
+  flex: 1 1 0;
+  min-height: 120px;
   margin-top: 4px;
   padding-right: 2px;
   overflow-x: hidden;

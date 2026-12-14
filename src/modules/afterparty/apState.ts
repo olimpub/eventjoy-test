@@ -11,7 +11,9 @@ import type {
   ApSourceType,
   ApWish,
   ApWishChangeType,
+  ApWishOrigin,
   ApWishStatus,
+  ApWishVoteValue,
 } from './types';
 
 const SESSION_STATUS = new Set<ApSessionStatus>(['Draft', 'Active', 'Paused', 'Ended']);
@@ -74,6 +76,11 @@ export function asCallerRole(value: unknown): ApCallerRole | null {
   const s = String(value || '');
   if (s === 'dj' || s === 'audience' || s === 'display') return s;
   return null;
+}
+
+export function asWishOrigin(value: unknown): ApWishOrigin | null {
+  const s = String(value || '');
+  return s === 'Catalog' || s === 'Deezer' || s === 'Manual' ? s : null;
 }
 
 export function asWishChange(value: unknown): ApWishChangeType | null {
@@ -172,6 +179,7 @@ export function readSetlistItem(
     LocalFilePath: localFilePath,
     SpotifyTrackId: textOrNull(spotifyTrackId),
     YouTubeVideoId: textOrNull(youTubeVideoId),
+    AudioSearchQuery: role === 'dj' ? textOrNull(hasOwn(rec, 'AudioSearchQuery') ? rec.AudioSearchQuery : track.AudioSearchQuery) : null,
     DurationSeconds: numOrNull(rec.DurationSeconds),
     WishVoteCount: numOrNull(rec.WishVoteCount),
     MyReaction: myReaction,
@@ -179,25 +187,46 @@ export function readSetlistItem(
   };
 }
 
-export function readWish(raw: unknown, voteByWish: Record<number, boolean>, role: ApCallerRole | null): ApWish | null {
+/** Kívánság szavazat: "Like" | "Dislike" | null. A régi boolean (true = Like) is elfogadott. */
+export function readWishVote(value: unknown): ApWishVoteValue | null {
+  if (value === true) return 'Like';
+  const s = value == null ? '' : String(value);
+  if (s === 'Like' || s === 'Dislike') return s;
+  return null;
+}
+
+export function readWish(
+  raw: unknown,
+  voteByWish: Record<number, ApWishVoteValue | null>,
+  role: ApCallerRole | null
+): ApWish | null {
   const rec = asRecord(raw);
   const id = numOrNull(rec.Id);
   if (id == null) return null;
   const hasVote = hasOwn(rec, 'MyVote');
-  let myVote = hasVote ? Boolean(rec.MyVote) : Boolean(voteByWish[id]);
-  if (role === 'display') myVote = false;
+  let myVote = hasVote ? readWishVote(rec.MyVote) : (voteByWish[id] ?? null);
+  if (role === 'display') myVote = null;
+  const likeCount = num(rec.LikeCount);
+  const dislikeCount = num(rec.DislikeCount);
+  const score = hasOwn(rec, 'Score') ? num(rec.Score) : hasOwn(rec, 'VoteCount') ? num(rec.VoteCount) : likeCount - dislikeCount;
   return {
     Id: id,
     SessionId: numOrNull(rec.SessionId),
     TrackId: numOrNull(rec.TrackId),
+    CatalogTrackId: numOrNull(rec.CatalogTrackId),
     RawQuery: text(rec.RawQuery),
     SourceType: asSourceType(rec.SourceType),
     SpotifyTrackId: textOrNull(rec.SpotifyTrackId),
     YouTubeVideoId: textOrNull(rec.YouTubeVideoId),
+    ExternalId: textOrNull(rec.ExternalId),
+    Source: asWishOrigin(hasOwn(rec, 'Source') ? rec.Source : rec.SourceType),
     RequestedByUserId: numOrNull(rec.RequestedByUserId),
     RequestedByName: text(rec.RequestedByName),
     Status: asWishStatus(rec.Status),
-    VoteCount: num(rec.VoteCount),
+    LikeCount: likeCount,
+    DislikeCount: dislikeCount,
+    Score: score,
+    VoteCount: score,
     ResolvedSetlistItemId: numOrNull(rec.ResolvedSetlistItemId),
     ResolvedSetlistStatus: textOrNull(rec.ResolvedSetlistStatus),
     CreatedAt: text(rec.CreatedAt),
@@ -208,15 +237,21 @@ export function readWish(raw: unknown, voteByWish: Record<number, boolean>, role
   };
 }
 
+/** Score DESC, CreatedAt ASC, Id ASC (mint a szerver). */
 export function sortWishes(list: ApWish[]): ApWish[] {
   return list.slice().sort((a, b) => {
-    if (b.VoteCount !== a.VoteCount) return b.VoteCount - a.VoteCount;
-    return a.CreatedAt.localeCompare(b.CreatedAt);
+    if (b.Score !== a.Score) return b.Score - a.Score;
+    const byDate = a.CreatedAt.localeCompare(b.CreatedAt);
+    if (byDate !== 0) return byDate;
+    return a.Id - b.Id;
   });
 }
 
 export function wishLabel(wish: ApWish): string {
-  return wish.TrackTitle || wish.RawQuery || 'Kívánság';
+  if (wish.TrackTitle) return wish.TrackTitle;
+  const raw = wish.RawQuery.trim();
+  if (/^https?:\/\//i.test(raw)) return 'Link alapú kérés';
+  return raw || 'Kívánság';
 }
 
 export function upsertWish(list: ApWish[], wish: ApWish): ApWish[] {
@@ -290,6 +325,45 @@ export function playableHttpUrl(path: string | null | undefined): string | null 
   const value = String(path || '').trim();
   if (/^https?:\/\//i.test(value)) return value;
   return null;
+}
+
+/**
+ * Letöltésre váró tétel: YouTube forrású, várakozó (Queued / Held), és még nincs lejátszható (http/https) hangja.
+ * A lokális audio worker a hangot közvetlenül a DB-be írja (SourceType -> Local, LocalFilePath), SignalR nélkül –
+ * ezért a DJ pult ilyenkor csendesen újratölt (lásd DjDeskPage). Egyezik a deck `resolveSource` / pill logikájával.
+ */
+export function isAwaitingAudio(item: {
+  Status: string;
+  SourceType: string;
+  LocalFilePath: string | null;
+  YouTubeVideoId?: string | null;
+  AudioSearchQuery?: string | null;
+}): boolean {
+  // Szöveges (AudioSearchQuery-s) tétel YouTubeVideoId nélkül is várakozó: a worker `ytsearch1:`-gyel tölti le.
+  // A feltétel szándékosan nem függ a YouTubeVideoId-tól.
+  return (
+    (item.Status === 'Queued' || item.Status === 'Held') &&
+    item.SourceType === 'YouTube' &&
+    !playableHttpUrl(item.LocalFilePath)
+  );
+}
+
+/** Szöveges kívánság: nincs YouTube / Spotify azonosító és nincs hozzárendelt esemény-track. */
+export function isTextWish(wish: ApWish): boolean {
+  return !wish.YouTubeVideoId && !wish.SpotifyTrackId && wish.TrackId == null;
+}
+
+/** AudioSearchQuery-s YouTube tétel lejátszható hang nélkül: a deck nem játssza YouTube-ról, a worker tölti le. */
+export function isWorkerDownloadItem(item: {
+  SourceType: string;
+  LocalFilePath: string | null;
+  AudioSearchQuery?: string | null;
+}): boolean {
+  return (
+    item.SourceType === 'YouTube' &&
+    !!String(item.AudioSearchQuery || '').trim() &&
+    !playableHttpUrl(item.LocalFilePath)
+  );
 }
 
 export type ApSetlistPlaybackPatch = {

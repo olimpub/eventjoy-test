@@ -112,7 +112,12 @@ export default route(function (/* { store, ssrContext } */) {
       to.name === 'afterparty-display';
     const apLive = (name: unknown) => {
       const routeName = String(name || '');
-      return routeName === 'afterparty-dj' || routeName === 'afterparty-floor' || routeName === 'afterparty-display';
+      return (
+        routeName === 'afterparty-dj' ||
+        routeName === 'afterparty-phone' ||
+        routeName === 'afterparty-floor' ||
+        routeName === 'afterparty-display'
+      );
     };
     const fromLive = isEventLiveJoinRoute(from.name) || apLive(from.name);
     const toLive = isEventLiveJoinRoute(to.name) || apLive(to.name);
