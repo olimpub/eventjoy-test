@@ -96,6 +96,45 @@
       </p>
     </section>
 
+    <section class="op-conn__danger" aria-labelledby="op-conn-danger-title">
+      <header>
+        <q-icon name="sym_r_restart_alt" size="22px" aria-hidden="true" />
+        <h3 id="op-conn-danger-title">Visszaállítás / Reset</h3>
+      </header>
+      <ul class="op-conn__danger-list">
+        <li>
+          <q-icon name="sym_r_restart_alt" size="18px" aria-hidden="true" />
+          Minden forduló és játék alapállapotba áll
+        </li>
+        <li>
+          <q-icon name="sym_r_scoreboard" size="18px" aria-hidden="true" />
+          Pontok, válaszok törlődnek
+        </li>
+        <li>
+          <q-icon name="sym_r_group_remove" size="18px" aria-hidden="true" />
+          Minden játékos kikerül a csapatából és leválik
+        </li>
+        <li>
+          <q-icon name="sym_r_tv_off" size="18px" aria-hidden="true" />
+          Minden kijelző leválik
+        </li>
+        <li>
+          <q-icon name="sym_r_verified_user" size="18px" aria-hidden="true" />
+          A regisztráció és a kérdésbank megmarad
+        </li>
+        <li class="is-final">
+          <q-icon name="sym_r_warning" size="18px" aria-hidden="true" />
+          Nem visszavonható
+        </li>
+      </ul>
+      <button type="button" class="op-conn__reset" :disabled="busy" @click="resetOpen = true">
+        <q-icon name="sym_r_delete_forever" size="20px" aria-hidden="true" />
+        Teljes visszaállítás
+      </button>
+    </section>
+
+    <OpResetEventDialog v-model="resetOpen" :event-id="eventId" @done="onResetDone" />
+
     <AppConfirmDialog
       :model-value="confirm != null"
       variant="warning"
@@ -123,6 +162,7 @@ import {
   type OpConnections,
 } from '../opApi';
 import { parseOpUtcMs } from '../opData';
+import OpResetEventDialog from './OpResetEventDialog.vue';
 
 const props = defineProps<{ eventId: number }>();
 
@@ -139,6 +179,7 @@ const loading = ref(false);
 const busy = ref(false);
 const error = ref('');
 const confirm = ref<Confirm | null>(null);
+const resetOpen = ref(false);
 const now = ref(Date.now());
 let tickTimer = 0;
 let pollTimer = 0;
@@ -238,12 +279,22 @@ async function runConfirmed() {
   }
 }
 
+/** Sikeres teljes visszaállítás: a helyi állapotot a store az `Op.EventReset` pingből nullázza, itt a lista frissül. */
+function onResetDone() {
+  data.value = null;
+  void load();
+}
+
 /* A BE az Op.ConnectionsChanged pinget másodpercenként legfeljebb egyszer küldi, így elég rá újratölteni. */
 watch(
   () => store.pingAt,
   () => {
     if (store.lastPingEventId !== props.eventId) return;
-    if (store.lastPingAction === 'Op.ConnectionsChanged' || store.lastPingAction === 'Op.ClearTeamMembers') {
+    if (
+      store.lastPingAction === 'Op.ConnectionsChanged' ||
+      store.lastPingAction === 'Op.ClearTeamMembers' ||
+      store.lastPingAction === 'Op.EventReset'
+    ) {
       void load();
     }
   }
@@ -416,6 +467,80 @@ onUnmounted(() => {
 
 .op-conn__kick:disabled,
 .op-conn__bulk:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.op-conn__danger {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 14px;
+  border: 2px solid rgba(255, 77, 109, 0.65);
+  border-radius: 18px;
+  background: rgba(255, 77, 109, 0.1);
+}
+
+.op-conn__danger header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #ff9db0;
+}
+
+.op-conn__danger h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 900;
+}
+
+.op-conn__danger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.op-conn__danger-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: rgba(255, 248, 242, 0.88);
+}
+
+.op-conn__danger-list li .q-icon {
+  flex-shrink: 0;
+  color: #ff9db0;
+}
+
+.op-conn__danger-list li.is-final {
+  font-weight: 900;
+  color: #ffb4b4;
+}
+
+.op-conn__reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 14px;
+  background: #e11d48;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.op-conn__reset:disabled {
   cursor: default;
   opacity: 0.45;
 }
