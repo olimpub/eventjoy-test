@@ -67,10 +67,12 @@
           <div class="sl-row__meta">
             <span class="ap-source" :class="sourceClass(item.SourceType)">{{ sourceBadge(item.SourceType) }}</span>
             <span
-              v-if="item.SourceType === 'YouTube' && !playableHttpUrl(item.LocalFilePath)"
-              class="ap-pill"
-              title="A hangfájl még nincs feltöltve; a lokális audio worker pár percen belül letölti. Addig nem játszható."
-            >hang letöltésre vár</span>
+              v-if="badgeOf(item)"
+              class="sl-audio"
+              :class="`is-${badgeOf(item)}`"
+              :title="badgeTitle(badgeOf(item))"
+              :data-audio-badge="badgeOf(item)"
+            >{{ AP_AUDIO_BADGE_LABEL[badgeOf(item)!] }}</span>
             <span v-if="statusText(item)" class="ap-pill">{{ statusText(item) }}</span>
             <span v-if="item.Locked" class="ap-pill"><q-icon name="sym_r_lock" size="12px" /> Zárolt</span>
             <span class="sl-react" :aria-label="`${item.LikeCount} tetszik, ${item.DislikeCount} nem tetszik`">
@@ -152,12 +154,20 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { decodeDisplayText } from 'src/utils/appVersions';
-import { edgeMovableId, isMovableRow, neighborMovableId, playableHttpUrl } from 'src/modules/afterparty/apState';
+import {
+  AP_AUDIO_BADGE_LABEL,
+  edgeMovableId,
+  isMovableRow,
+  neighborMovableId,
+  type ApAudioBadge,
+} from 'src/modules/afterparty/apState';
 import { AP_SOURCE_BADGE, type ApSetlistItem, type ApSourceType } from 'src/modules/afterparty/types';
 
 const props = defineProps<{
   /** SortOrder szerint rendezett setlist */
   rows: ApSetlistItem[];
+  /** Tétel Id → hangállapot-jelvény (apState.itemAudioBadge); hiányzó / null = nincs jelvény. */
+  audioBadges?: Record<number, ApAudioBadge | null>;
   busy?: boolean;
   /** Csendes újratöltés folyamatban (forgó ikon, tiltott gomb). */
   refreshing?: boolean;
@@ -210,6 +220,23 @@ function statusText(item: ApSetlistItem): string {
 
 function isDone(item: ApSetlistItem): boolean {
   return item.Status === 'Played' || item.Status === 'Skipped';
+}
+
+/** Hangjelvény csak várakozó / hold / szóló soron (a lejátszott / átugrott soron nincs). */
+function badgeOf(item: ApSetlistItem): ApAudioBadge | null {
+  if (isDone(item)) return null;
+  return props.audioBadges?.[item.Id] ?? null;
+}
+
+function badgeTitle(badge: ApAudioBadge | null): string {
+  switch (badge) {
+    case 'ready': return 'A hang lejátszható, a betöltés indításkor történik.';
+    case 'prefetched': return 'A hang előre letöltve / a decken betöltve – azonnal indítható.';
+    case 'awaiting': return 'A hangfájl még nincs feltöltve; a lokális audio worker pár percen belül letölti. Addig nem játszható.';
+    case 'none': return 'Ehhez a tételhez nincs lejátszható hangforrás.';
+    case 'error': return 'A deck hibát jelzett erre a tételre – a keverőpulton az „Újra” gombbal próbálható újra.';
+    default: return '';
+  }
 }
 
 function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
@@ -413,6 +440,26 @@ function canMoveEdge(item: ApSetlistItem, edge: 'start' | 'end'): boolean {
   gap: 6px;
   margin-top: 5px;
 }
+
+/* Hangállapot-jelvény: kicsi, kontrasztos (sötét háttéren világos szöveg + színes keret). */
+.sl-audio {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: default;
+}
+.sl-audio.is-ready { color: #86efac; border-color: rgba(74, 222, 128, 0.55); background: rgba(22, 101, 52, 0.35); }
+.sl-audio.is-prefetched { color: #67e8f9; border-color: rgba(34, 211, 238, 0.6); background: rgba(14, 116, 144, 0.38); }
+.sl-audio.is-awaiting { color: #fde68a; border-color: rgba(251, 191, 36, 0.6); background: rgba(146, 64, 14, 0.4); }
+.sl-audio.is-none { color: #e2e8f0; border-color: rgba(148, 163, 184, 0.6); background: rgba(51, 65, 85, 0.6); }
+.sl-audio.is-error { color: #fecdd3; border-color: rgba(251, 113, 133, 0.7); background: rgba(159, 18, 57, 0.5); }
 
 .sl-react {
   display: inline-flex;

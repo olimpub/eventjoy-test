@@ -4,6 +4,16 @@
       <div>
         <p class="ap-kicker">EventJoy · Afterparty</p>
         <h1>DJ pult</h1>
+        <p
+          class="ap-conn"
+          :class="`is-${connection.level}`"
+          role="status"
+          aria-live="polite"
+          :title="connection.title"
+        >
+          <i class="ap-conn__dot" aria-hidden="true" />
+          {{ connection.label }}
+        </p>
       </div>
       <div class="ap-desk__status" role="group" aria-label="Szesszió állapota">
         <button
@@ -66,6 +76,7 @@
           @seek="onSeek"
           @cue="onCue"
           @deck-play="onDeckButton"
+          @retry="onDeckRetry"
           @gain-a="setDeckTrim($event, 'a')"
           @gain-b="setDeckTrim($event, 'b')"
           @spotify-connect="onSpotifyConnect"
@@ -129,6 +140,7 @@
         >
           <ApSetlistPanel
             :rows="rows"
+            :audio-badges="audioBadges"
             :busy="busy"
             :refreshing="reloading"
             :can-clear="setlistClearable"
@@ -196,15 +208,18 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { Notify } from 'quasar';
 import { useRoute, useRouter } from 'vue-router';
 import { fetchApCatalogPlaybackHint } from 'src/modules/afterparty/apApi';
-import { connectToEventLive } from 'src/services/signalrService';
+import { connectToEventLive, eventLiveState } from 'src/services/signalrService';
 import { nullableNumericId } from 'src/utils/apiPayload';
 import { apPhoneAbsoluteUrl } from 'src/modules/afterparty/apGuest';
 import {
   isAwaitingAudio,
+  isAwaitingAudioSource,
+  itemAudioBadge,
   neighborMovableId,
   playableHttpUrl,
   reorderSkippingLocked,
   reorderToEdge,
+  type ApAudioBadge,
 } from 'src/modules/afterparty/apState';
 import { decodeDisplayText } from 'src/utils/appVersions';
 import AppConfirmDialog from 'src/components/ui/AppConfirmDialog.vue';
@@ -215,16 +230,19 @@ import ApSetlistPanel from 'src/modules/afterparty/components/ApSetlistPanel.vue
 import ApWishesPanel from 'src/modules/afterparty/components/ApWishesPanel.vue';
 import {
   DECK_IDS,
+  clearBlobCache,
   deckSlots,
   deckState,
   getDeckProgress,
   getDeckVuLevels,
+  isBlobCached,
   mixState,
   mountDeckHost,
   playDeckItem,
   prefetchLocalBlobUrls,
   prefetchSetlistQueue,
   primeDeck,
+  retryDeckItem,
   seekDeck,
   setCrossfader,
   setDeckCrossfadeSeconds,
@@ -267,6 +285,63 @@ const router = useRouter();
 const store = useAfterpartyStore();
 const eventId = computed(() => nullableNumericId(route.params.id));
 const busy = ref(false);
+
+/* ---------- kapcsolatjelző: böngésző online + SignalR + utolsó sikeres szinkron ---------- */
+const lastSyncAt = ref(0);
+const clockMs = ref(Date.now());
+const browserOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine);
+let clockTimer = 0;
+
+function markSynced() {
+  lastSyncAt.value = Date.now();
+}
+
+function formatAge(seconds: number): string {
+  if (seconds < 5) return 'most';
+  if (seconds < 60) return `${seconds} mp-e`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} perce`;
+  return `${Math.floor(seconds / 3600)} órája`;
+}
+
+const connection = computed(() => {
+  const age = lastSyncAt.value ? Math.max(0, Math.floor((clockMs.value - lastSyncAt.value) / 1000)) : null;
+  const fresh = age == null ? 'még nem frissült' : `frissítve ${formatAge(age)}`;
+  if (!browserOnline.value) {
+    return {
+      level: 'bad',
+      label: `Offline · ${fresh}`,
+      title: 'Nincs internetkapcsolat. A szóló zene tovább megy, az új adatok a kapcsolat visszatértekor frissülnek.',
+    };
+  }
+  const live = eventLiveState.value;
+  if (live === 'offline') {
+    return {
+      level: 'warn',
+      label: `Nincs élő kapcsolat · ${fresh}`,
+      title: 'A SignalR kapcsolat megszakadt; a kliens automatikusan újracsatlakozik. A pult közben időnként frissít.',
+    };
+  }
+  if (live === 'reconnecting') {
+    return {
+      level: 'warn',
+      label: `Újracsatlakozás… · ${fresh}`,
+      title: 'A SignalR kapcsolat épül / újraépül.',
+    };
+  }
+  return { level: 'ok', label: `Online · ${fresh}`, title: 'Böngésző online, élő SignalR kapcsolat.' };
+});
+
+function onBrowserOnline() {
+  browserOnline.value = true;
+  // Kapcsolat visszatért: csendes frissítés + a következő számok előtöltésének újrapróbája (nincs deck-érintés).
+  if (!busy.value) void silentReload({ quiet: true });
+  void prefetchSetlistQueue(store.setlist);
+}
+
+function onBrowserOffline() {
+  browserOnline.value = false;
+}
+
 const followDeck = ref(false);
 const activeTab = ref<'setlist' | 'wishes'>('setlist');
 const addOpen = ref(false);
@@ -473,6 +548,7 @@ async function boot() {
   markFresh();
   try {
     await store.load(id);
+    markSynced();
   } catch {
     return;
   }
@@ -502,20 +578,29 @@ async function boot() {
 const { markFresh } = useApResync(eventId, () => {
   const id = eventId.value;
   if (id == null) return;
-  void store.load(id, { silent: true }).catch(() => undefined);
+  void store
+    .load(id, { silent: true })
+    .then(markSynced)
+    .catch(() => undefined);
 });
+
+// SignalR-ből érkező állapotléptetés (StateVersion) is friss adatnak számít a kapcsolatjelzőn.
+watch(() => store.stateVersion, markSynced);
 
 /*
  * Csendes háttérfrissítés a letöltésre váró (YouTube) számok miatt.
  * A lokális audio worker közvetlenül a DB-be írja a LocalFilePath-ot (SourceType -> Local), SignalR és
  * StateVersion-lépés nélkül – ezt csak újratöltéssel látjuk. A DJ pult nem frissíthet oldalt (onnan szól a zene),
  * ezért `store.load(..., { silent: true })` fut:
- *  - a deck-et NEM érinti: a deck csak `playDeckItem`-re (explicit lejátszás / `nowPlaying.Id` váltás) épül újra,
- *    a csendes betöltés csak a store-t cseréli; az `Id` változatlan, így a watch nem lő;
+ *  - a szóló / szünetelő decket NEM érinti: a deck csak `playDeckItem`-re (explicit lejátszás / `nowPlaying.Id`
+ *    váltás) épül újra, a csendes betöltés csak a store-t cseréli; az `Id` változatlan, így a watch nem lő.
+ *    Egyetlen kivétel az `autoRetryDecks` (lásd lent): csak `blocked` / `error` decket készít újra, amikor a
+ *    tétel hangja elkészült;
  *  - a store elavult (alacsonyabb StateVersion-ű) snapshotot nem ír vissza (`store.load` védelem);
- *  - a signature-watch csak a prefetchet futtatja (HEAD / YT cue), a deckeket nem.
+ *  - a signature-watch csak a prefetchet futtatja (MP3 cache / YT cue).
+ * Poll: 8 mp, csak látható fülnél és ha nincs `busy` (a letöltésre váró szám miatt, vagy ha a most szóló tétel hangja hiányzik).
  */
-const AWAITING_POLL_MS = 15_000;
+const AWAITING_POLL_MS = 8_000;
 const reloading = ref(false);
 let awaitingTimer: number | undefined;
 
@@ -526,6 +611,7 @@ async function silentReload(options?: { quiet?: boolean }): Promise<boolean> {
   markFresh();
   try {
     await store.load(id, { silent: true, quiet: options?.quiet });
+    markSynced();
     return true;
   } catch {
     return false;
@@ -540,6 +626,10 @@ async function manualRefresh() {
 }
 
 const awaitingAudioCount = computed(() => rows.value.filter(isAwaitingAudio).length);
+/** Poll kell: van letöltésre váró (Queued/Held) szám, vagy a most szóló tétel hangja még hiányzik. */
+const needsAudioPoll = computed(
+  () => awaitingAudioCount.value > 0 || (store.nowPlaying != null && isAwaitingAudioSource(store.nowPlaying))
+);
 
 function pollAwaiting() {
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
@@ -551,9 +641,9 @@ function onDeskVisible() {
   if (document.visibilityState === 'visible' && awaitingTimer != null) pollAwaiting();
 }
 
-// Csak addig fut, amíg van letöltésre váró szám; utána leáll.
+// Csak addig fut, amíg van letöltésre váró szám (vagy hiányzó hangú most szóló tétel); utána leáll.
 watch(
-  () => awaitingAudioCount.value > 0,
+  () => needsAudioPoll.value,
   (active) => {
     if (active && awaitingTimer == null) {
       awaitingTimer = window.setInterval(pollAwaiting, AWAITING_POLL_MS);
@@ -602,6 +692,108 @@ function syncAwaitingToasts() {
 
 watch(() => store.setlist, syncAwaitingToasts, { immediate: true });
 
+/* ---------- hangállapot-jelvények a setlist soraihoz ---------- */
+const audioBadges = computed(() => {
+  const map: Record<number, ApAudioBadge | null> = {};
+  for (const item of rows.value) {
+    const slots = DECK_IDS.map((id) => deckSlots[id]).filter((slot) => slot.itemId === item.Id && slot.phase !== 'idle');
+    const deck = slots.find((slot) => slot.phase === 'error') ?? slots[0] ?? null;
+    map[item.Id] = itemAudioBadge(item, deck, isBlobCached(playableHttpUrl(item.LocalFilePath)));
+  }
+  return map;
+});
+
+/** A decken lévő tétel (most szóló vagy a setlistben). */
+function findSetlistItem(itemId: number | null): ApSetlistItem | null {
+  if (itemId == null) return null;
+  if (store.nowPlaying?.Id === itemId) return store.nowPlaying;
+  return rows.value.find((item) => item.Id === itemId) ?? null;
+}
+
+/*
+ * Automatikus újrapróba, ha a hang elkészül: egy `blocked` / `error` deck olyan tételre, amelynek most már van
+ * lejátszható http(s) hangja, és a deck még nem ezzel az URL-lel próbálkozott (`slot.sourceUrl !== url`; így egy
+ * már hibázott URL-t nem ismételgetünk végtelenül).
+ *  - a most szóló (`nowPlaying`) tétel: aktív session + a DJ már indított lejátszást ezen a gépen (`followDeck`) esetén
+ *    a deck indul is; egyébként csak cue,
+ *  - várakozó / hold tétel: csak cue,
+ *  - szóló / szünetelő másik deck hangját soha nem szakítja meg (a retryDeckItem ilyenkor csak cue-zik),
+ *  - dupla indítás ellen: deckenként egy futó újrapróba + a retryDeckItem `launching` / állapot-ellenőrzése.
+ */
+const autoRetryBusy = new Set<DeckId>();
+
+async function autoRetryDeck(id: DeckId) {
+  const slot = deckSlots[id];
+  if ((slot.phase !== 'blocked' && slot.phase !== 'error') || slot.itemId == null) return;
+  const item = findSetlistItem(slot.itemId);
+  if (!item || (item.Status !== 'Playing' && item.Status !== 'Queued' && item.Status !== 'Held')) return;
+  const enriched = store.enrichSetlistItemForPlay(item);
+  const url = playableHttpUrl(enriched.LocalFilePath);
+  if (!url || slot.sourceUrl === url) return;
+  const start = store.nowPlaying?.Id === item.Id && store.status === 'Active' && followDeck.value;
+  autoRetryBusy.add(id);
+  try {
+    await retryDeckItem(id, enriched, store.crossfadeSeconds, onTrackEnded, { start, manual: false });
+  } catch (error) {
+    console.warn('[Afterparty deck] automatikus újrapróba hiba', error);
+  } finally {
+    autoRetryBusy.delete(id);
+  }
+}
+
+function autoRetryDecks() {
+  if (busy.value) return;
+  for (const id of DECK_IDS) {
+    if (!autoRetryBusy.has(id)) void autoRetryDeck(id);
+  }
+}
+
+watch(
+  () =>
+    [
+      DECK_IDS.map((id) => `${deckSlots[id].phase}:${deckSlots[id].itemId}:${deckSlots[id].sourceUrl ?? ''}`).join('|'),
+      rows.value.map((item) => `${item.Id}:${item.Status}:${item.LocalFilePath ?? ''}`).join('|'),
+      store.nowPlaying?.Id ?? '',
+      store.status ?? '',
+      followDeck.value,
+      busy.value,
+    ].join('#'),
+  autoRetryDecks
+);
+
+/** Kézi „Újra” a keverőpulton: a deck ugyanarra a tételre újra előkészül (cue / a most szóló tételnél indítás). */
+const lastManualRetryAt: Record<DeckId, number> = { a: 0, b: 0 };
+
+async function onDeckRetry(id: DeckId) {
+  // Dupla koppintás ellen (nem a teljes betöltés idejére zár: az elakadt újrapróba újra megnyomható).
+  const now = Date.now();
+  if (now - lastManualRetryAt[id] < 1500) return;
+  lastManualRetryAt[id] = now;
+  primeDeck();
+  const slot = deckSlots[id];
+  const item = findSetlistItem(slot.itemId);
+  if (!item || item.Status === 'Played' || item.Status === 'Skipped') {
+    Notify.create({
+      message: 'Ez a tétel már nem várakozik – a deck nem készíthető újra.',
+      color: 'dark',
+      textColor: 'amber-4',
+      position: 'top',
+      timeout: 2400,
+    });
+    return;
+  }
+  const isNow = store.nowPlaying?.Id === item.Id;
+  if (isNow) followDeck.value = true;
+  try {
+    await retryDeckItem(id, store.enrichSetlistItemForPlay(item), store.crossfadeSeconds, onTrackEnded, {
+      start: isNow,
+      manual: true,
+    });
+  } catch (error) {
+    console.warn('[Afterparty deck] kézi újrapróba hiba', error);
+  }
+}
+
 async function onTrackEnded() {
   if (store.status !== 'Active' || !store.nowPlaying) return;
   const id = store.nowPlaying.Id;
@@ -616,15 +808,19 @@ async function onTrackEnded() {
 async function playRow(item: ApSetlistItem) {
   primeDeck();
   followDeck.value = true;
+  // A `busy` zár csak a szerveres lépésre (SetPlaying) vonatkozik. A deck betöltése (letöltés, akár több mp / újrapróba)
+  // nem tarthatja lezárva a pultot – különben a „Betöltés… / Újra” gomb elakadt betöltésnél sem lenne elérhető.
+  const target: { item: ApSetlistItem | null } = { item: null };
   await guard(async () => {
     if (item.Status !== 'Playing') {
       await store.change('Ap.SetPlaying', { SetlistItemId: item.Id });
     }
-    const live = store.nowPlaying?.Id === item.Id ? store.nowPlaying : item;
-    await playDeckItem(store.enrichSetlistItemForPlay(live), store.crossfadeSeconds, onTrackEnded, {
-      deck: deckOverride ?? undefined,
-      mode: 'crossfade',
-    });
+    target.item = store.nowPlaying?.Id === item.Id ? store.nowPlaying : item;
+  });
+  if (!target.item) return;
+  await playDeckItem(store.enrichSetlistItemForPlay(target.item), store.crossfadeSeconds, onTrackEnded, {
+    deck: deckOverride ?? undefined,
+    mode: 'crossfade',
   });
 }
 
@@ -968,12 +1164,23 @@ onMounted(() => {
   setDeckNextProvider(() => store.status === 'Active' && nextQueued.value != null);
   rafId = requestAnimationFrame(frameTick);
   document.addEventListener('visibilitychange', onDeskVisible);
+  browserOnline.value = navigator.onLine;
+  window.addEventListener('online', onBrowserOnline);
+  window.addEventListener('offline', onBrowserOffline);
+  clockTimer = window.setInterval(() => {
+    clockMs.value = Date.now();
+  }, 1000);
   void boot();
 });
 
 onUnmounted(() => {
   cancelAnimationFrame(rafId);
   document.removeEventListener('visibilitychange', onDeskVisible);
+  window.removeEventListener('online', onBrowserOnline);
+  window.removeEventListener('offline', onBrowserOffline);
+  if (clockTimer) window.clearInterval(clockTimer);
+  clockTimer = 0;
+  clearBlobCache();
   if (awaitingTimer != null) {
     window.clearInterval(awaitingTimer);
     awaitingTimer = undefined;
@@ -1006,6 +1213,63 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 10px 16px;
   margin-bottom: 14px;
+}
+
+/* Kapcsolatjelző: zöld = online + élő kapcsolat, sárga = SignalR megszakadt / újracsatlakozik, piros = offline. */
+.ap-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 0 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 0.76rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-conn__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ap-conn.is-ok {
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.4);
+  background: rgba(22, 101, 52, 0.28);
+}
+
+.ap-conn.is-warn {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.6);
+  background: rgba(146, 64, 14, 0.42);
+}
+
+.ap-conn.is-bad {
+  color: #fecdd3;
+  border-color: rgba(251, 113, 133, 0.7);
+  background: rgba(159, 18, 57, 0.5);
+}
+
+.ap-conn.is-warn .ap-conn__dot,
+.ap-conn.is-bad .ap-conn__dot {
+  animation: ap-conn-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes ap-conn-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-conn.is-warn .ap-conn__dot,
+  .ap-conn.is-bad .ap-conn__dot {
+    animation: none;
+  }
 }
 
 .ap-desk__status,

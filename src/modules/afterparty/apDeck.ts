@@ -56,10 +56,27 @@ export interface DeckSlotState {
   artist: string;
   message: string;
   paused: boolean;
+  /** A helyi (http) hang URL-je, amellyel a deck előkészült (blokkolt/nem helyi forrásnál null). */
+  sourceUrl: string | null;
+  /** Mióta tölt a deck (Date.now(), 0 = nem tölt) – a „Betöltés… N mp” kijelzéshez. */
+  loadingSince: number;
+  /** Aktuális letöltési próba (1..3), 0 = nincs folyamatban. */
+  attempt: number;
 }
 
 function blankSlot(): DeckSlotState {
-  return { phase: 'idle', kind: null, itemId: null, title: '', artist: '', message: '', paused: false };
+  return {
+    phase: 'idle',
+    kind: null,
+    itemId: null,
+    title: '',
+    artist: '',
+    message: '',
+    paused: false,
+    sourceUrl: null,
+    loadingSince: 0,
+    attempt: 0,
+  };
 }
 
 /** Deckenkénti állapot (A/B). */
@@ -685,44 +702,359 @@ function stopLocal(id: DeckId, fadeSec: number) {
   }, fade * 1000 + 80);
 }
 
-function loadLocalVoice(id: DeckId, url: string, item: ApSetlistItem, token: number): Promise<LocalVoice | null> {
-  const bus = ensureAudio()[id].trim;
-  const r = rt[id];
-  return new Promise((resolve) => {
-    const gain = new Tone.Gain(0).connect(bus);
-    const player: Tone.Player = new Tone.Player({
-      url,
-      onload: () => {
-        if (token !== r.generation) {
-          player.dispose();
-          gain.dispose();
-          resolve(null);
-          return;
+/* ------------------------------------------------------------------ local blob fetch + cache */
+
+/** Egy letöltési próba: ennyi ideig várunk adatra (válaszfejléc / következő darab), utána megszakad. */
+const FETCH_STALL_TIMEOUT_MS = 20_000;
+/** Egy letöltési próba abszolút felső korlátja (a lassan, de haladó letöltést nem vágjuk le korán). */
+const FETCH_ATTEMPT_CAP_MS = 60_000;
+/** Késleltetések a próbák előtt: 1. azonnal, 2. 1,5 mp, 3. 4 mp múlva (összesen legfeljebb 3 próba). */
+const FETCH_RETRY_DELAYS_MS = [0, 1500, 4000] as const;
+const DECODE_TIMEOUT_MS = 45_000;
+/** A gyorsítótár legfeljebb ennyi kódolt MP3-at (Blob) tart; a legrégebben használt szorul ki. */
+const BLOB_CACHE_MAX = 3;
+/** Ennyi idő után a gyorsítótár-bejegyzés elavult (a fájl közben cserélődhetett). */
+const BLOB_CACHE_TTL_MS = 30 * 60_000;
+/** Sikertelen háttér-előtöltés után ennyi ideig nem próbáljuk újra ugyanazt az URL-t. */
+const PREFETCH_FAIL_BACKOFF_MS = 60_000;
+
+function logDeck(level: 'info' | 'warn', message: string, details?: Record<string, unknown>) {
+  const line = `[Afterparty deck] ${new Date().toISOString()} ${message}`;
+  const fn = level === 'warn' ? console.warn : console.info;
+  if (details) fn(line, details);
+  else fn(line);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+class BlobAbortError extends Error {
+  constructor() {
+    super('A letöltés megszakítva.');
+    this.name = 'BlobAbortError';
+  }
+}
+
+interface CachedBlob {
+  blob: Blob;
+  bytes: number;
+  storedAt: number;
+  usedAt: number;
+}
+
+/*
+ * Kódolt MP3 bájtok (Blob) gyorsítótára – szándékosan NEM a dekódolt PCM (memória). Legfeljebb BLOB_CACHE_MAX
+ * bejegyzés; objectURL nem készül (a Blobot közvetlenül dekódoljuk), így kiszoruláskor elég a Map-ből kivenni,
+ * a bájtokat a GC engedi el.
+ */
+const blobCache = new Map<string, CachedBlob>();
+/** Reaktív tükör a UI-nak (setlist „Előtöltve” jelvény): a gyorsítótárban lévő URL-ek. */
+export const blobCacheState = reactive({ urls: [] as string[] });
+
+function syncBlobCacheState() {
+  blobCacheState.urls = [...blobCache.keys()];
+}
+
+function dropCachedBlob(url: string) {
+  if (blobCache.delete(url)) syncBlobCacheState();
+}
+
+function getCachedBlob(url: string): Blob | null {
+  const entry = blobCache.get(url);
+  if (!entry) return null;
+  if (Date.now() - entry.storedAt > BLOB_CACHE_TTL_MS) {
+    dropCachedBlob(url);
+    return null;
+  }
+  entry.usedAt = Date.now();
+  return entry.blob;
+}
+
+function storeBlob(url: string, blob: Blob) {
+  const now = Date.now();
+  blobCache.set(url, { blob, bytes: blob.size, storedAt: now, usedAt: now });
+  while (blobCache.size > BLOB_CACHE_MAX) {
+    let oldestUrl: string | null = null;
+    let oldestUsed = Infinity;
+    for (const [key, entry] of blobCache) {
+      if (key !== url && entry.usedAt < oldestUsed) {
+        oldestUsed = entry.usedAt;
+        oldestUrl = key;
+      }
+    }
+    if (oldestUrl == null) break;
+    blobCache.delete(oldestUrl);
+    logDeck('info', 'gyorsítótár: kiszorult', { url: oldestUrl });
+  }
+  syncBlobCacheState();
+}
+
+/** Igaz, ha az URL kódolt MP3-ja a gyorsítótárban van (reaktív: computedből is hívható). */
+export function isBlobCached(url: string | null | undefined): boolean {
+  return Boolean(url) && blobCacheState.urls.includes(String(url));
+}
+
+interface InflightDownload {
+  promise: Promise<Blob>;
+  abort: () => void;
+  attempt: number;
+  listeners: Set<(attempt: number) => void>;
+}
+
+const inflight = new Map<string, InflightDownload>();
+const prefetchFailedAt = new Map<string, number>();
+
+/** Egyetlen letöltési próba: válaszfejléc/adat nélkül 20 mp után, összesen 60 mp után megszakad. */
+async function downloadBlobAttempt(url: string, outer: AbortSignal): Promise<Blob> {
+  const controller = new AbortController();
+  const state = { reason: null as 'stall' | 'cap' | 'abort' | null };
+  let stallTimer = 0;
+  const armStall = () => {
+    window.clearTimeout(stallTimer);
+    stallTimer = window.setTimeout(() => {
+      state.reason = 'stall';
+      controller.abort();
+    }, FETCH_STALL_TIMEOUT_MS);
+  };
+  const capTimer = window.setTimeout(() => {
+    state.reason = 'cap';
+    controller.abort();
+  }, FETCH_ATTEMPT_CAP_MS);
+  const onOuterAbort = () => {
+    state.reason = 'abort';
+    controller.abort();
+  };
+  if (outer.aborted) onOuterAbort();
+  else outer.addEventListener('abort', onOuterAbort, { once: true });
+  armStall();
+  try {
+    const response = await fetch(url, { mode: 'cors', signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    armStall();
+    const type = response.headers.get('content-type') || 'audio/mpeg';
+    const expected = Number(response.headers.get('content-length')) || 0;
+    const encoded = Boolean(response.headers.get('content-encoding'));
+    const reader = response.body?.getReader();
+    let blob: Blob;
+    if (!reader) {
+      blob = await response.blob();
+    } else {
+      const chunks: BlobPart[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value as BlobPart);
+          total += value.byteLength;
         }
-        resolve({ player, gain, itemId: item.Id });
-      },
-      onerror: () => {
-        if (token === r.generation) {
-          deckSlots[id].phase = 'error';
-          deckSlots[id].message = 'A hangfájl nem tölthető be erről az URL-ről.';
-          console.warn('[Afterparty deck] blob load failed', { url });
-        }
-        player.dispose();
-        gain.dispose();
-        resolve(null);
-      },
-      onstop: () => {
-        // Természetes vég: a pozíció a hossz végén jár. Pause/seek/release közben nem ide fut (phase/pozíció/voice szűri).
-        if (r.voice?.player !== player) return;
-        const slot = deckSlots[id];
-        if (slot.paused || slot.phase !== 'playing') return;
-        const duration = localDuration(id);
-        if (duration && localPosition(id) < duration - 0.15) return;
-        finishNatural(id);
-      },
+        armStall();
+      }
+      blob = new Blob(chunks, { type });
+    }
+    if (!blob.size) throw new Error('üres válasz');
+    if (expected && !encoded && blob.size !== expected) {
+      throw new Error(`csonka letöltés (${blob.size}/${expected} bájt)`);
+    }
+    return blob;
+  } catch (error) {
+    if (state.reason === 'abort') throw new BlobAbortError();
+    if (state.reason === 'stall') throw new Error(`időtúllépés (${FETCH_STALL_TIMEOUT_MS / 1000} mp-ig nem jött adat)`);
+    if (state.reason === 'cap') throw new Error(`időtúllépés (${FETCH_ATTEMPT_CAP_MS / 1000} mp alatt nem készült el)`);
+    throw error;
+  } finally {
+    window.clearTimeout(stallTimer);
+    window.clearTimeout(capTimer);
+    outer.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+/** Letöltés legfeljebb 3 próbával (0 / 1,5 / 4 mp késleltetés). Ugyanarra az URL-re egyszerre egy letöltés fut. */
+function startDownload(url: string, label: string): InflightDownload {
+  const controller = new AbortController();
+  const entry: InflightDownload = {
+    promise: Promise.resolve(new Blob()),
+    abort: () => controller.abort(),
+    attempt: 0,
+    listeners: new Set(),
+  };
+  entry.promise = (async () => {
+    const total = FETCH_RETRY_DELAYS_MS.length;
+    let lastError: unknown = null;
+    for (let index = 0; index < total; index += 1) {
+      const delay = FETCH_RETRY_DELAYS_MS[index];
+      if (delay > 0) await sleepMs(delay);
+      if (controller.signal.aborted) throw new BlobAbortError();
+      entry.attempt = index + 1;
+      entry.listeners.forEach((listener) => listener(entry.attempt));
+      const startedAt = performance.now();
+      logDeck('info', index === 0 ? `letöltés kezdete ${label}` : `újrapróba ${index + 1}/${total} ${label}`, { url });
+      try {
+        const blob = await downloadBlobAttempt(url, controller.signal);
+        logDeck('info', `letöltés vége ${label}`, {
+          ms: Math.round(performance.now() - startedAt),
+          bytes: blob.size,
+          attempt: index + 1,
+        });
+        storeBlob(url, blob);
+        return blob;
+      } catch (error) {
+        if (controller.signal.aborted || error instanceof BlobAbortError) throw new BlobAbortError();
+        lastError = error;
+        logDeck('warn', `letöltés hiba ${index + 1}/${total} ${label}`, {
+          ms: Math.round(performance.now() - startedAt),
+          error: errorText(error),
+        });
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('A letöltés nem sikerült.');
+  })();
+  inflight.set(url, entry);
+  void entry.promise
+    .catch(() => undefined)
+    .then(() => {
+      if (inflight.get(url) === entry) inflight.delete(url);
     });
-    player.connect(gain);
+  return entry;
+}
+
+/** Cache-találat vagy (megosztott) letöltés. A hívó `onAttempt`-tel követheti az aktuális próbát. */
+async function ensureBlob(url: string, label: string, onAttempt?: (attempt: number) => void): Promise<Blob> {
+  const hit = getCachedBlob(url);
+  if (hit) return hit;
+  const entry = inflight.get(url) ?? startDownload(url, label);
+  if (onAttempt) {
+    entry.listeners.add(onAttempt);
+    if (entry.attempt > 0) onAttempt(entry.attempt);
+  }
+  try {
+    return await entry.promise;
+  } finally {
+    if (onAttempt) entry.listeners.delete(onAttempt);
+  }
+}
+
+/** Kézi „Újra”: a félbehagyott/elakadt letöltést megszakítja, hogy a következő kérés tiszta lappal induljon. */
+function abortBlobDownload(url: string | null) {
+  if (!url) return;
+  const entry = inflight.get(url);
+  if (!entry) return;
+  inflight.delete(url);
+  entry.abort();
+}
+
+/** Oldal elhagyásakor: minden letöltés megszakad, a gyorsítótár kiürül. */
+export function clearBlobCache() {
+  for (const entry of [...inflight.values()]) entry.abort();
+  inflight.clear();
+  prefetchFailedAt.clear();
+  blobCache.clear();
+  syncBlobCacheState();
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      }
+    );
   });
+}
+
+/* ------------------------------------------------------------------ local (Tone) voice */
+
+/**
+ * A helyi hang betöltése: kódolt MP3 Blob (cache vagy saját fetch időkorláttal + újrapróbával) →
+ * dekódolás → Tone.Player. Hibánál a deck `error` állapotba kerül (nem marad végtelen `loading`).
+ */
+async function loadLocalVoice(id: DeckId, url: string, item: ApSetlistItem, token: number): Promise<LocalVoice | null> {
+  const r = rt[id];
+  const slot = deckSlots[id];
+  const label = `deck=${id.toUpperCase()} item=${item.Id}`;
+  const stale = () => token !== r.generation;
+  const startedAt = performance.now();
+  logDeck('info', `betöltés kezdete ${label}`, { url });
+
+  const fail = (message: string, error: unknown) => {
+    logDeck('warn', `betöltés hiba ${label}`, { ms: Math.round(performance.now() - startedAt), error: errorText(error) });
+    if (stale()) return;
+    slot.phase = 'error';
+    slot.message = message;
+    slot.loadingSince = 0;
+    slot.attempt = 0;
+  };
+
+  let blob: Blob;
+  const cached = getCachedBlob(url);
+  if (cached) {
+    blob = cached;
+    logDeck('info', `gyorsítótár-találat ${label}`, { bytes: blob.size });
+  } else {
+    try {
+      blob = await ensureBlob(url, label, (attempt) => {
+        if (!stale()) slot.attempt = attempt;
+      });
+    } catch (error) {
+      if (stale()) return null;
+      fail(
+        `A hangfájl letöltése nem sikerült (${FETCH_RETRY_DELAYS_MS.length} próba után). Nyomd meg az „Újra” gombot, vagy ugorj a következőre.`,
+        error
+      );
+      return null;
+    }
+  }
+  if (stale()) return null;
+
+  let audioBuffer: AudioBuffer;
+  try {
+    const decodeStartedAt = performance.now();
+    audioBuffer = await withTimeout(
+      Tone.getContext().decodeAudioData(await blob.arrayBuffer()),
+      DECODE_TIMEOUT_MS,
+      'A hangfájl dekódolása túl sokáig tartott.'
+    );
+    logDeck('info', `dekódolás kész ${label}`, { ms: Math.round(performance.now() - decodeStartedAt) });
+  } catch (error) {
+    // Sérült bájtokat ne szolgáljon ki újra a gyorsítótár.
+    dropCachedBlob(url);
+    if (stale()) return null;
+    fail('A hangfájl sérült vagy nem dekódolható. Nyomd meg az „Újra” gombot (újratöltjük), vagy ugorj a következőre.', error);
+    return null;
+  }
+  if (stale()) return null;
+
+  const gain = new Tone.Gain(0).connect(ensureAudio()[id].trim);
+  const player: Tone.Player = new Tone.Player({
+    onstop: () => {
+      // Természetes vég: a pozíció a hossz végén jár. Pause/seek/release közben nem ide fut (phase/pozíció/voice szűri).
+      if (r.voice?.player !== player) return;
+      const current = deckSlots[id];
+      if (current.paused || current.phase !== 'playing') return;
+      const duration = localDuration(id);
+      if (duration && localPosition(id) < duration - 0.15) return;
+      finishNatural(id);
+    },
+  });
+  player.buffer = new Tone.ToneAudioBuffer(audioBuffer);
+  player.connect(gain);
+  logDeck('info', `betöltés vége ${label}`, {
+    ms: Math.round(performance.now() - startedAt),
+    bytes: blob.size,
+    source: cached ? 'cache' : 'network',
+  });
+  return { player, gain, itemId: item.Id };
 }
 
 function playVoice(id: DeckId, fromSec: number): boolean {
@@ -910,55 +1242,70 @@ function cuePreloadVideo(videoId: string) {
 
 /* ------------------------------------------------------------------ prefetch */
 
-const warmedLocalUrls = new Set<string>();
+/** Háttér-előtöltés közben ne vegye el a sávszélt egy éppen töltődő (kritikus) helyi decktől. */
+async function waitWhileLocalDeckLoading(maxMs: number) {
+  const until = Date.now() + maxMs;
+  while (
+    Date.now() < until &&
+    DECK_IDS.some((id) => deckSlots[id].phase === 'loading' && deckSlots[id].kind === 'local')
+  ) {
+    await sleepMs(300);
+  }
+}
 
-/** HTTP melegítés a következő blob MP3-ekhez (a decktől függetlenül). */
+/**
+ * A következő (max. 2) helyi MP3 tényleges előtöltése a gyorsítótárba (kódolt bájtok, időkorláttal és
+ * újrapróbával). Hiba esetén csendben marad (a deck később maga újrapróbál); sikertelen URL-t 60 mp-ig nem ismételünk.
+ */
 export async function prefetchLocalBlobUrls(urls: string[]) {
   const list = [
     ...new Set(urls.map((raw) => playableHttpUrl(raw)).filter((url): url is string => Boolean(url))),
   ].slice(0, 2);
-  if (!list.length) return;
-  await Promise.all(
-    list.map(async (url) => {
-      if (warmedLocalUrls.has(url)) return;
-      warmedLocalUrls.add(url);
-      try {
-        await fetch(url, { method: 'HEAD', mode: 'cors' });
-      } catch {
-        try {
-          await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-65535' }, mode: 'cors' });
-        } catch {
-          warmedLocalUrls.delete(url);
-        }
+  for (const url of list) {
+    if (blobCache.has(url) && getCachedBlob(url)) continue;
+    const failedAt = prefetchFailedAt.get(url);
+    if (failedAt && Date.now() - failedAt < PREFETCH_FAIL_BACKOFF_MS) continue;
+    await waitWhileLocalDeckLoading(20_000);
+    try {
+      await ensureBlob(url, 'prefetch');
+      prefetchFailedAt.delete(url);
+    } catch (error) {
+      if (!(error instanceof BlobAbortError)) {
+        prefetchFailedAt.set(url, Date.now());
+        logDeck('warn', 'előtöltés sikertelen', { url, error: errorText(error) });
       }
-    })
-  );
-}
-
-function upcomingQueuedSetlistItems(items: ApSetlistItem[]): ApSetlistItem[] {
-  const ordered = items
-    .slice()
-    .sort((a, b) => a.SortOrder - b.SortOrder)
-    .filter((item) => item.Status === 'Queued' || item.Status === 'Playing');
-  const next: ApSetlistItem[] = [];
-  for (const item of ordered) {
-    if (item.Status === 'Playing') continue;
-    next.push(item);
-    if (next.length >= 2) break;
+    }
   }
-  return next;
 }
 
-/** Előtölti a következő 1–2 várakozó tételt: blob MP3, különben YouTube. */
+/** A következő várakozó (Queued) tételek SortOrder szerint (a most szóló kihagyva). */
+function upcomingQueuedSetlistItems(items: ApSetlistItem[], limit: number): ApSetlistItem[] {
+  return items
+    .filter((item) => item.Status === 'Queued')
+    .sort((a, b) => a.SortOrder - b.SortOrder)
+    .slice(0, limit);
+}
+
+/** Igaz, ha a tétel hangja már a decken van (betöltés / cue / szól) – a bájtjait nem kell külön tartani. */
+function itemOnDeck(itemId: number): boolean {
+  return DECK_IDS.some((id) => {
+    const slot = deckSlots[id];
+    return slot.itemId === itemId && (slot.phase === 'loading' || slot.phase === 'cued' || isAudible(slot.phase));
+  });
+}
+
+/** Előtölti a következő várakozó tételeket: helyi MP3 (valódi letöltés a cache-be), különben YouTube. */
 export async function prefetchSetlistQueue(items: ApSetlistItem[]) {
   const localUrls: string[] = [];
   const videoIds: string[] = [];
-  for (const item of upcomingQueuedSetlistItems(items)) {
+  const upcoming = upcomingQueuedSetlistItems(items, 4);
+  for (const item of upcoming) {
     const url = playableHttpUrl(item.LocalFilePath);
-    if (url) {
-      localUrls.push(url);
-      continue;
-    }
+    if (url && localUrls.length < 2 && !itemOnDeck(item.Id)) localUrls.push(url);
+  }
+  // YouTube cue: csak a következő 2 várakozó tételből (mint eddig).
+  for (const item of upcoming.slice(0, 2)) {
+    if (playableHttpUrl(item.LocalFilePath)) continue;
     // Worker által letöltendő (AudioSearchQuery-s) tételt nem előtöltjük YouTube-ról.
     if (isWorkerDownloadItem(item)) continue;
     if (item.SourceType === 'YouTube' && !AP_HIDE_YT_UI) {
@@ -966,8 +1313,7 @@ export async function prefetchSetlistQueue(items: ApSetlistItem[]) {
       if (videoId) videoIds.push(videoId);
     }
   }
-  await prefetchLocalBlobUrls(localUrls);
-  await prefetchYouTubeQueue(videoIds);
+  await Promise.all([prefetchLocalBlobUrls(localUrls), prefetchYouTubeQueue(videoIds)]);
 }
 
 /** Előtölti a következő YouTube számokat (rejtett lejátszóval), a deckek érintése nélkül. */
@@ -1194,8 +1540,11 @@ function prepareDeck(id: DeckId, item: ApSetlistItem): Promise<boolean> {
   slot.message = '';
   slot.paused = false;
   slot.phase = 'loading';
+  slot.loadingSince = Date.now();
+  slot.attempt = 0;
   const source = resolveSource(item);
   slot.kind = source.type === 'blocked' ? source.kind : source.type;
+  slot.sourceUrl = source.type === 'local' ? source.url : null;
 
   const task = (async (): Promise<boolean> => {
     await Tone.start();
@@ -1238,6 +1587,14 @@ function prepareDeck(id: DeckId, item: ApSetlistItem): Promise<boolean> {
     return true;
   })();
   r.prepared = task;
+  // A betöltés végén (sikerrel, hibával vagy elavulva) az idő/próba kijelzés nullázódik – csak az aktuális generációnál.
+  const settle = () => {
+    if (token === r.generation) {
+      slot.loadingSince = 0;
+      slot.attempt = 0;
+    }
+  };
+  void task.then(settle, settle);
   return task;
 }
 
@@ -1389,6 +1746,53 @@ export async function playDeckItem(
     return;
   }
   await launchDeck(id, mode, true);
+}
+
+export type DeckRetryResult = 'started' | 'cued' | 'skipped';
+
+export interface DeckRetryOptions {
+  /** Igaz: a sikeres előkészítés után a deck indul is (átúszással), különben csak cue. */
+  start: boolean;
+  /** Igaz: a DJ nyomta az „Újra” gombot – tölthet is megszakítani (elakadt letöltés), és a másik deck nem akadály. */
+  manual: boolean;
+}
+
+/**
+ * Egy `blocked` / `error` (kézi „Újra” esetén `loading`) deck újra-előkészítése ugyanarra a tételre, a meglévő
+ * cue / crossfade útvonalon. Automatikus (nem kézi) hívásnál soha nem érint szóló/szünetelő másik decket:
+ * ha az szól egy másik tétellel, a deck csak cue-zódik (nem indul).
+ */
+export async function retryDeckItem(
+  id: DeckId,
+  item: ApSetlistItem,
+  crossfadeSeconds: number,
+  onEnded: () => void,
+  options: DeckRetryOptions
+): Promise<DeckRetryResult> {
+  const slot = deckSlots[id];
+  const r = rt[id];
+  if (slot.itemId !== item.Id) return 'skipped';
+  const retryable = slot.phase === 'blocked' || slot.phase === 'error' || (options.manual && slot.phase === 'loading');
+  if (!retryable) return 'skipped';
+  if (!options.manual && r.launching) return 'skipped';
+
+  const other = deckSlots[otherDeck(id)];
+  let start = options.start;
+  if (start && !options.manual && isAudible(other.phase) && other.itemId !== item.Id) start = false;
+
+  logDeck('info', `deck újra-előkészítés deck=${id.toUpperCase()} item=${item.Id}`, {
+    manual: options.manual,
+    start,
+    phase: slot.phase,
+  });
+  if (options.manual) {
+    // Tiszta lappal: az elavult betöltő eldobódik (generation), az elakadt letöltés megszakad.
+    const stuckUrl = slot.sourceUrl ?? playableHttpUrl(item.LocalFilePath);
+    releaseDeck(id, 0.05);
+    abortBlobDownload(stuckUrl);
+  }
+  await playDeckItem(item, crossfadeSeconds, onEnded, { deck: id, mode: start ? 'crossfade' : 'cue' });
+  return start ? 'started' : 'cued';
 }
 
 /* ------------------------------------------------------------------ pause / stop */

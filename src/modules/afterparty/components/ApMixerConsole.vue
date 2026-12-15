@@ -102,6 +102,28 @@
 
         <p class="mx-deck__track" :title="d.trackLabel">{{ d.trackLabel }}</p>
 
+        <p v-if="d.slot.phase === 'loading'" class="mx-deck__load" role="status">
+          <span class="mx-deck__hourglass" aria-hidden="true">⏳</span>
+          {{ d.loadText }}
+        </p>
+        <p v-else-if="d.failed && d.slot.message" class="mx-deck__fail" :class="`is-${d.slot.phase}`" role="alert">
+          {{ d.slot.message }}
+        </p>
+        <button
+          v-if="d.showRetry"
+          type="button"
+          class="mx-btn mx-btn--retry"
+          :disabled="disabled"
+          :aria-label="`Deck ${d.id.toUpperCase()} újra`"
+          title="A deck újra-előkészítése ugyanarra a tételre"
+          @click="emit('retry', d.id)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5V2L7 6.5 12 11V8a5 5 0 1 1-5 5H5a7 7 0 1 0 7-8Z" />
+          </svg>
+          Újra
+        </button>
+
         <div
           class="mx-dprog"
           :class="{ 'is-seekable': d.seekable, 'is-idle': !d.hasProgress }"
@@ -302,6 +324,12 @@ interface MixerSlot {
   itemId: number | null;
   title: string;
   artist: string;
+  /** Hiba / blokkolás szövege (apDeck `deckSlots[id].message`). */
+  message?: string;
+  /** Betöltés kezdete (Date.now(), 0 = nem tölt). */
+  loadingSince?: number;
+  /** Aktuális letöltési próba (1..3), 0 = nincs. */
+  attempt?: number;
 }
 
 /** Egy deck lejátszási haladása (apDeck `getDeckProgress(deck)`). */
@@ -391,6 +419,8 @@ const emit = defineEmits<{
   cue: [deck: DeckId];
   /** Deck PLAY/PAUSE: szóló deck szünet, cue-zott/üres deck indítás átúszással. */
   'deck-play': [deck: DeckId];
+  /** „Újra”: a deck újra-előkészítése ugyanarra a tételre (elakadt betöltés / hiba / blokkolt). */
+  retry: [deck: DeckId];
   'gain-a': [value: number];
   'gain-b': [value: number];
   'spotify-connect': [];
@@ -525,10 +555,43 @@ const STATE_LABEL: Record<SlotPhase, string> = {
   error: 'ERROR',
 };
 
+/** Ennyi mp betöltés után jelenik meg a „Újra” gomb az elakadt decken. */
+const RETRY_AFTER_LOADING_SEC = 10;
+/** Másodpercenként frissülő óra – csak amíg valamelyik deck tölt (a „Betöltés… N mp” kijelzéshez). */
+const nowMs = ref(Date.now());
+let loadClock = 0;
+
+function anyLoading(): boolean {
+  return DECK_IDS.some((id) => props.slots[id].phase === 'loading');
+}
+
+watch(
+  anyLoading,
+  (loading) => {
+    if (loading && !loadClock) {
+      nowMs.value = Date.now();
+      loadClock = window.setInterval(() => {
+        nowMs.value = Date.now();
+      }, 1000);
+    } else if (!loading && loadClock) {
+      window.clearInterval(loadClock);
+      loadClock = 0;
+    }
+  },
+  { immediate: true }
+);
+
 const decks = computed(() =>
   DECK_IDS.map((id) => {
     const slot = props.slots[id];
     const progress = props.progress[id];
+    const loadSec =
+      slot.phase === 'loading' && slot.loadingSince
+        ? Math.max(0, Math.floor((nowMs.value - slot.loadingSince) / 1000))
+        : null;
+    const failed = slot.phase === 'error' || slot.phase === 'blocked';
+    const showRetry =
+      slot.itemId != null && (failed || (slot.phase === 'loading' && (loadSec ?? 0) >= RETRY_AFTER_LOADING_SEC));
     const live = slot.phase === 'playing' || slot.phase === 'paused' || slot.phase === 'loading';
     const hasProgress = slot.phase === 'playing' || slot.phase === 'paused' || slot.phase === 'cued';
     const hasDuration = progress.durationSec > 0;
@@ -546,6 +609,12 @@ const decks = computed(() =>
       id,
       slot,
       progress,
+      loadSec,
+      loadText:
+        `Betöltés…${loadSec != null ? ` ${loadSec} mp` : ''}` +
+        ((slot.attempt ?? 0) > 1 ? ` · ${slot.attempt}. próba` : ''),
+      failed,
+      showRetry,
       active: props.activeDeck === id && live,
       playing: slot.phase === 'playing',
       busy: live,
@@ -626,6 +695,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (loadClock) window.clearInterval(loadClock);
+  loadClock = 0;
   window.clearTimeout(scrubTimers.a);
   window.clearTimeout(scrubTimers.b);
   for (const id of DECK_IDS) {
@@ -1302,6 +1373,46 @@ defineExpose({ ytHosts });
 
 .mx-deck.is-active .mx-deck__track {
   color: var(--mx-ink);
+}
+
+.mx-deck__load,
+.mx-deck__fail {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.mx-deck__load {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mx-warn);
+  font-variant-numeric: tabular-nums;
+}
+
+.mx-deck__fail {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+}
+
+.mx-deck__fail.is-error {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
+}
+
+.mx-btn--retry {
+  width: 100%;
+  min-height: 44px;
+  color: #1a1204;
+  border: 0;
+  background: linear-gradient(180deg, var(--mx-gold-soft), var(--mx-gold));
+  letter-spacing: 0.06em;
+  font-size: 0.9rem;
 }
 
 .mx-deck__btns {

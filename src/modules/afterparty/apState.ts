@@ -366,11 +366,54 @@ export function isAwaitingAudio(item: {
 }): boolean {
   // Szöveges (AudioSearchQuery-s) tétel YouTubeVideoId nélkül is várakozó: a worker `ytsearch1:`-gyel tölti le.
   // A feltétel szándékosan nem függ a YouTubeVideoId-tól.
-  return (
-    (item.Status === 'Queued' || item.Status === 'Held') &&
-    item.SourceType === 'YouTube' &&
-    !playableHttpUrl(item.LocalFilePath)
-  );
+  return (item.Status === 'Queued' || item.Status === 'Held') && isAwaitingAudioSource(item);
+}
+
+/** Mint `isAwaitingAudio`, de a státusztól függetlenül (a most szóló / Playing sorra is): YouTube forrás, nincs http hang. */
+export function isAwaitingAudioSource(item: {
+  SourceType: string;
+  LocalFilePath: string | null;
+}): boolean {
+  return item.SourceType === 'YouTube' && !playableHttpUrl(item.LocalFilePath);
+}
+
+/** Setlist sor hangállapot-jelvénye: Kész / Előtöltve / Letöltésre vár / Nincs hang / Hiba. */
+export type ApAudioBadge = 'ready' | 'prefetched' | 'awaiting' | 'none' | 'error';
+
+export const AP_AUDIO_BADGE_LABEL: Record<ApAudioBadge, string> = {
+  ready: 'Kész',
+  prefetched: 'Előtöltve',
+  awaiting: 'Letöltésre vár',
+  none: 'Nincs hang',
+  error: 'Hiba',
+};
+
+/**
+ * Tiszta segédfüggvény a jelvényhez. `deck`: az a deck-slot, amelyik erre a tételre van betöltve / hibázott
+ * (nincs ilyen: null). `cached`: a kódolt MP3 a gyorsítótárban van. Lejátszott / átugrott soron nincs jelvény.
+ */
+export function itemAudioBadge(
+  item: {
+    Status: string;
+    SourceType: string;
+    LocalFilePath: string | null;
+    SpotifyTrackId?: string | null;
+  },
+  deck: { phase: string; kind: string | null } | null,
+  cached: boolean
+): ApAudioBadge | null {
+  if (item.Status !== 'Queued' && item.Status !== 'Held' && item.Status !== 'Playing') return null;
+  const url = playableHttpUrl(item.LocalFilePath);
+  if (deck?.phase === 'error') return 'error';
+  if (url) {
+    if (cached) return 'prefetched';
+    if (deck && (deck.phase === 'cued' || deck.phase === 'playing' || deck.phase === 'paused')) return 'prefetched';
+    return 'ready';
+  }
+  if (isAwaitingAudioSource(item)) return 'awaiting';
+  // Spotify tétel Spotify-forrással (nincs helyi hang) nem „hiányzó hang”: nincs jelvény.
+  if (String(item.SpotifyTrackId || '').trim() && deck?.kind !== 'text' && deck?.kind !== 'missing') return null;
+  return 'none';
 }
 
 /** Szöveges kívánság: nincs YouTube / Spotify azonosító és nincs hozzárendelt esemény-track. */
