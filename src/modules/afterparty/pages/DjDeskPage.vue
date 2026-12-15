@@ -132,15 +132,14 @@
             :busy="busy"
             :refreshing="reloading"
             :can-clear="setlistClearable"
+            :can-reset="setlistResetable"
             @add="openAddDialog"
             @refresh="manualRefresh"
+            @reset="requestResetSetlist"
             @clear="requestClearSetlist"
-            @play="playRow"
-            @skip="skipRow"
-            @hold="holdRow"
-            @lock="lockRow"
             @delete="deleteRow"
             @move="moveRow"
+            @move-edge="moveRowToEdge"
           />
         </div>
 
@@ -177,6 +176,18 @@
       @update:model-value="(open: boolean) => { if (!open) clearSetlistConfirm = false; }"
       @confirm="confirmClearSetlist"
     />
+
+    <AppConfirmDialog
+      :model-value="resetSetlistConfirm"
+      variant="warning"
+      icon="sym_r_restart_alt"
+      title="Setlist visszaállítása alaphelyzetbe?"
+      :message="resetSetlistMessage"
+      ok-label="Visszaállítás"
+      :busy="busy"
+      @update:model-value="(open: boolean) => { if (!open) resetSetlistConfirm = false; }"
+      @confirm="confirmResetSetlist"
+    />
   </div>
 </template>
 
@@ -193,6 +204,7 @@ import {
   neighborMovableId,
   playableHttpUrl,
   reorderSkippingLocked,
+  reorderToEdge,
 } from 'src/modules/afterparty/apState';
 import { decodeDisplayText } from 'src/utils/appVersions';
 import AppConfirmDialog from 'src/components/ui/AppConfirmDialog.vue';
@@ -287,7 +299,28 @@ const rows = computed(() => store.setlist.slice().sort((a, b) => a.SortOrder - b
 const setlistClearable = computed(
   () => !!(store.nowPlaying || store.setlist.length || store.recentlyPlayed.length)
 );
+const setlistResetable = computed(
+  () => !!(store.nowPlaying || store.setlist.length || store.recentlyPlayed.length)
+);
 const clearSetlistConfirm = ref(false);
+const resetSetlistConfirm = ref(false);
+
+const resetSetlistMessage = computed(() => {
+  const chunks = [
+    'Minden szám újra várakozó lesz (a lejátszott és kihagyott jelölések törlődnek), a zárolások és a Hold megszűnnek, és az eredeti (hozzáadási) sorrend áll vissza. Ez nem vonható vissza.',
+  ];
+  const allItems = [
+    ...(store.nowPlaying ? [store.nowPlaying] : []),
+    ...store.setlist,
+    ...store.recentlyPlayed,
+  ];
+  const doneCount = allItems.filter((item) => item.Status === 'Played' || item.Status === 'Skipped').length;
+  if (doneCount > 0) chunks.push(`${doneCount} szám lejátszva/kihagyva.`);
+  if (store.nowPlaying || allItems.some((item) => item.Status === 'Playing')) {
+    chunks.push('A most szóló szám leáll.');
+  }
+  return chunks.join(' ');
+});
 const nextQueued = computed(() => rows.value.find((item) => item.Status === 'Queued') ?? null);
 const spotifyNeeded = computed(() =>
   rows.value.some(
@@ -794,28 +827,12 @@ async function moveRow(item: ApSetlistItem, direction: -1 | 1) {
   });
 }
 
-async function skipRow(item: ApSetlistItem) {
-  if (item.Status === 'Playing') {
-    primeDeck();
-    followDeck.value = true;
-  }
+/** Dupla nyíl: a sort a mozgatható sorok elejére / végére viszi (zárolt fix). */
+async function moveRowToEdge(item: ApSetlistItem, edge: 'start' | 'end') {
+  const ordered = reorderToEdge(rows.value, item.Id, edge);
+  if (!ordered) return;
   await guard(async () => {
-    await store.change('Ap.Skip', {
-      SetlistItemId: item.Id,
-      AutoAdvance: item.Status === 'Playing' && store.status === 'Active',
-    });
-  });
-}
-
-async function holdRow(item: ApSetlistItem) {
-  await guard(async () => {
-    await store.change('Ap.SetHoldLock', { SetlistItemId: item.Id, Hold: item.Status !== 'Held' });
-  });
-}
-
-async function lockRow(item: ApSetlistItem) {
-  await guard(async () => {
-    await store.change('Ap.SetHoldLock', { SetlistItemId: item.Id, Locked: !item.Locked });
+    await store.change('Ap.ReorderSetlist', { OrderedItemIds: ordered });
   });
 }
 
@@ -838,6 +855,27 @@ async function confirmClearSetlist() {
     await store.clearSetlist();
     Notify.create({
       message: 'Setlist és előzmények törölve.',
+      color: 'dark',
+      textColor: 'green-4',
+      position: 'top',
+      timeout: 2200,
+    });
+  });
+}
+
+function requestResetSetlist() {
+  if (!setlistResetable.value || busy.value || reloading.value) return;
+  resetSetlistConfirm.value = true;
+}
+
+async function confirmResetSetlist() {
+  resetSetlistConfirm.value = false;
+  followDeck.value = false;
+  stopDeck();
+  await guard(async () => {
+    await store.change('Ap.ResetSetlist', {});
+    Notify.create({
+      message: 'Setlist visszaállítva.',
       color: 'dark',
       textColor: 'green-4',
       position: 'top',
