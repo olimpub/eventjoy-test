@@ -16,6 +16,18 @@
         >
           <q-icon name="sym_r_refresh" size="22px" :class="{ 'is-spinning': refreshing }" />
         </button>
+        <span class="sl__head-sep" aria-hidden="true" />
+        <button
+          type="button"
+          class="dk-btn sl__reset"
+          aria-label="Setlist visszaállítása alaphelyzetbe"
+          title="Minden szám várakozó, eredeti sorrend (nem töröl)"
+          :disabled="!canReset || busy || refreshing"
+          @click="emit('reset')"
+        >
+          <q-icon name="sym_r_restart_alt" size="20px" />
+          Reset
+        </button>
         <button
           type="button"
           class="dk-icon dk-icon--danger sl__clear"
@@ -69,6 +81,16 @@
         </div>
 
         <div class="sl-row__actions">
+          <button
+            type="button"
+            class="dk-icon sl-move-edge"
+            aria-label="Ugrás a lista elejére"
+            title="Ugrás a lista elejére"
+            :disabled="busy || !canMoveEdge(item, 'start')"
+            @click="emit('moveEdge', item, 'start')"
+          >
+            <q-icon name="sym_r_keyboard_double_arrow_up" size="24px" />
+          </button>
           <div class="sl-move" role="group" aria-label="Sorrend">
             <button
               type="button"
@@ -91,49 +113,17 @@
               <q-icon name="sym_r_keyboard_arrow_down" size="22px" />
             </button>
           </div>
+          <button
+            type="button"
+            class="dk-icon sl-move-edge"
+            aria-label="Ugrás a lista végére"
+            title="Ugrás a lista végére"
+            :disabled="busy || !canMoveEdge(item, 'end')"
+            @click="emit('moveEdge', item, 'end')"
+          >
+            <q-icon name="sym_r_keyboard_double_arrow_down" size="24px" />
+          </button>
 
-          <button
-            type="button"
-            class="dk-icon dk-icon--play"
-            aria-label="Lejátszás"
-            title="Lejátszás"
-            :disabled="busy || item.Status === 'Playing' || isDone(item)"
-            @click="emit('play', item)"
-          >
-            <q-icon name="sym_r_play_arrow" size="22px" />
-          </button>
-          <button
-            type="button"
-            class="dk-icon"
-            aria-label="Átugrás"
-            title="Átugrás"
-            :disabled="busy || item.Locked || isDone(item)"
-            @click="emit('skip', item)"
-          >
-            <q-icon name="sym_r_skip_next" size="22px" />
-          </button>
-          <button
-            type="button"
-            class="dk-icon"
-            :class="{ 'is-on': item.Status === 'Held' }"
-            :aria-label="item.Status === 'Held' ? 'Felold (Hold)' : 'Hold'"
-            :title="item.Status === 'Held' ? 'Felold (Hold)' : 'Hold'"
-            :disabled="busy || !canHold(item)"
-            @click="emit('hold', item)"
-          >
-            <q-icon :name="item.Status === 'Held' ? 'sym_r_play_circle' : 'sym_r_pause_circle'" size="22px" />
-          </button>
-          <button
-            type="button"
-            class="dk-icon"
-            :class="{ 'is-on': item.Locked }"
-            :aria-label="item.Locked ? 'Zárolás feloldása' : 'Zárolás'"
-            :title="item.Locked ? 'Zárolás feloldása' : 'Zárolás'"
-            :disabled="busy || isDone(item)"
-            @click="emit('lock', item)"
-          >
-            <q-icon :name="item.Locked ? 'sym_r_lock' : 'sym_r_lock_open'" size="20px" />
-          </button>
           <button
             type="button"
             class="dk-icon dk-icon--danger"
@@ -162,7 +152,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { decodeDisplayText } from 'src/utils/appVersions';
-import { isMovableRow, neighborMovableId, playableHttpUrl } from 'src/modules/afterparty/apState';
+import { edgeMovableId, isMovableRow, neighborMovableId, playableHttpUrl } from 'src/modules/afterparty/apState';
 import { AP_SOURCE_BADGE, type ApSetlistItem, type ApSourceType } from 'src/modules/afterparty/types';
 
 const props = defineProps<{
@@ -173,18 +163,18 @@ const props = defineProps<{
   refreshing?: boolean;
   /** Van setlist / előzmény / most szóló tétel – a teljes törlés gomb engedélyezése. */
   canClear?: boolean;
+  /** Van legalább egy setlist tétel – a visszaállítás gomb engedélyezése. */
+  canReset?: boolean;
 }>();
 
 const emit = defineEmits<{
   add: [];
   refresh: [];
+  reset: [];
   clear: [];
-  play: [item: ApSetlistItem];
-  skip: [item: ApSetlistItem];
-  hold: [item: ApSetlistItem];
-  lock: [item: ApSetlistItem];
   delete: [item: ApSetlistItem];
   move: [item: ApSetlistItem, direction: -1 | 1];
+  moveEdge: [item: ApSetlistItem, edge: 'start' | 'end'];
 }>();
 
 const queuedCount = computed(() => props.rows.filter((row) => row.Status === 'Queued' || row.Status === 'Held').length);
@@ -222,12 +212,14 @@ function isDone(item: ApSetlistItem): boolean {
   return item.Status === 'Played' || item.Status === 'Skipped';
 }
 
-function canHold(item: ApSetlistItem): boolean {
-  return item.Status === 'Queued' || item.Status === 'Held';
-}
-
 function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
   return isMovableRow(item) && neighborMovableId(props.rows, item.Id, direction) != null;
+}
+
+function canMoveEdge(item: ApSetlistItem, edge: 'start' | 'end'): boolean {
+  if (!isMovableRow(item)) return false;
+  const targetId = edgeMovableId(props.rows, edge);
+  return targetId != null && targetId !== item.Id;
 }
 </script>
 
@@ -241,6 +233,7 @@ function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
 
 .sl__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -248,8 +241,32 @@ function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
 
 .sl__head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+.sl__head-sep {
+  width: 1px;
+  height: 28px;
+  margin: 0 2px;
+  background: var(--ap-line);
+  flex-shrink: 0;
+}
+
+.sl__reset {
+  min-height: 44px;
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fbbf24;
+  box-shadow: none;
+}
+
+.sl__reset:not(:disabled):hover {
+  border-color: rgba(251, 191, 36, 0.85);
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.18);
 }
 
 .sl__clear {
@@ -426,6 +443,14 @@ function canMove(item: ApSetlistItem, direction: -1 | 1): boolean {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.sl-move-edge {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
 }
 
 .sl-move {

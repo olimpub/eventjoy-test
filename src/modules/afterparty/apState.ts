@@ -302,6 +302,31 @@ export function neighborMovableId(items: ApSetlistItem[], id: number, direction:
   return null;
 }
 
+/** Első / utolsó mozgatható sor (lejátszott/átugrott és zárolt kihagyva). */
+export function edgeMovableId(items: ApSetlistItem[], edge: 'start' | 'end'): number | null {
+  if (edge === 'start') {
+    const row = items.find((r) => isMovableRow(r));
+    return row?.Id ?? null;
+  }
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (isMovableRow(items[i])) return items[i].Id;
+  }
+  return null;
+}
+
+/** A sort a várakozó/mozgatható sorok első vagy utolsó helyére viszi (zárolt sorok fixek). */
+export function reorderToEdge(
+  items: ApSetlistItem[],
+  fromId: number,
+  edge: 'start' | 'end',
+): number[] | null {
+  const from = items.find((row) => row.Id === fromId);
+  if (!from || !isMovableRow(from)) return null;
+  const toId = edgeMovableId(items, edge);
+  if (toId == null || toId === fromId) return null;
+  return reorderSkippingLocked(items, fromId, toId);
+}
+
 export function patchItemCounts(
   item: ApSetlistItem | null,
   setlistItemId: number,
