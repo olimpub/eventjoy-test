@@ -602,7 +602,7 @@ export const useOlimpubStore = defineStore('olimpub', {
           key,
           window.setTimeout(() => {
             pingReloadTimers.delete(key);
-            if (eventId != null) void this.loadGame(eventId);
+            if (eventId != null) void this.loadGame(eventId).catch(() => undefined);
           }, 1500)
         );
         return;
@@ -612,7 +612,8 @@ export const useOlimpubStore = defineStore('olimpub', {
         key,
         window.setTimeout(() => {
           pingReloadTimers.delete(key);
-          if (eventId != null) void this.loadGame(eventId);
+          /* Reset után az eltávolított játékosnál ez 401 / 403: az oldal külön „csatlakozz újra” állapotot mutat. */
+          if (eventId != null) void this.loadGame(eventId).catch(() => undefined);
         }, 220)
       );
     },

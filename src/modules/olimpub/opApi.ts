@@ -459,6 +459,12 @@ export interface OpResetEventCounts {
   teamMembersCleared: number;
   teamsDeleted: number;
   connectionsDropped: number;
+  /** Játékos résztvevők (EJ.tblEventUser), akiket a reset törölt. Régi szervernél hiányzik. */
+  eventUsersDeleted?: number;
+  /** Védett adat (számla / jegy / AP stb.) miatt csak `ActiveFlg = 0`-ra állított játékos résztvevők. */
+  eventUsersDeactivated?: number;
+  /** Kihagyott játékos résztvevők. */
+  eventUsersSkipped?: number;
 }
 
 export interface OpResetEventResult {
@@ -484,6 +490,8 @@ export async function resetOpEvent(eventId: number): Promise<OpResetEventResult>
     const n = Number(value);
     return Number.isFinite(n) ? n : 0;
   };
+  /** Új mezők: hiányzó érték `undefined` marad (régi szerver), nem `0`. */
+  const optNum = (value: unknown) => (value == null || value === '' ? undefined : num(value));
   const version = Number(rec.StateVersion ?? rec.stateVersion);
   return {
     eventId: num(rec.EventID ?? rec.eventId ?? eventId) || eventId,
@@ -495,6 +503,9 @@ export async function resetOpEvent(eventId: number): Promise<OpResetEventResult>
       teamMembersCleared: num(counts.TeamMembersCleared ?? counts.teamMembersCleared),
       teamsDeleted: num(counts.TeamsDeleted ?? counts.teamsDeleted),
       connectionsDropped: num(counts.ConnectionsDropped ?? counts.connectionsDropped),
+      eventUsersDeleted: optNum(counts.EventUsersDeleted ?? counts.eventUsersDeleted),
+      eventUsersDeactivated: optNum(counts.EventUsersDeactivated ?? counts.eventUsersDeactivated),
+      eventUsersSkipped: optNum(counts.EventUsersSkipped ?? counts.eventUsersSkipped),
     },
   };
 }
