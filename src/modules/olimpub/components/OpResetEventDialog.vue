@@ -79,7 +79,8 @@ const LINES = [
   { icon: 'sym_r_scoreboard', text: 'A pontok és a válaszok törlődnek' },
   { icon: 'sym_r_group_remove', text: 'Minden játékos kikerül a csapatából és leválik' },
   { icon: 'sym_r_tv_off', text: 'Minden kijelző leválik' },
-  { icon: 'sym_r_verified_user', text: 'A regisztráció és a kérdésbank megmarad' },
+  { icon: 'sym_r_person_remove', text: 'A játékosok kikerülnek az eseményről, újra kell csatlakozniuk' },
+  { icon: 'sym_r_verified_user', text: 'A kérdésbank, a kvízmester és a szervező hozzáférése megmarad' },
 ];
 
 const $q = useQuasar();
@@ -126,7 +127,14 @@ async function submit() {
   busy.value = true;
   try {
     const result = await resetOpEvent(props.eventId);
-    $q.notify({ type: 'positive', message: 'Az esemény visszaállítva', position: 'top', timeout: 2400 });
+    const removed =
+      (result.counts.eventUsersDeleted ?? 0) + (result.counts.eventUsersDeactivated ?? 0);
+    $q.notify({
+      type: 'positive',
+      message: removed > 0 ? `Az esemény visszaállítva, ${removed} játékos eltávolítva` : 'Az esemény visszaállítva',
+      position: 'top',
+      timeout: 2400,
+    });
     emit('update:modelValue', false);
     emit('done', result);
   } catch (err) {

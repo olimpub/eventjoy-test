@@ -963,7 +963,10 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
     "Scores": 48,
     "TeamMembersCleared": 18,
     "TeamsDeleted": 0,
-    "ConnectionsDropped": 20
+    "ConnectionsDropped": 20,
+    "EventUsersDeleted": 14,
+    "EventUsersDeactivated": 2,
+    "EventUsersSkipped": 0
   },
   "Result2": {
     "EventID": 40,
@@ -974,7 +977,10 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
       "Scores": 48,
       "TeamMembersCleared": 18,
       "TeamsDeleted": 0,
-      "ConnectionsDropped": 20
+      "ConnectionsDropped": 20,
+      "EventUsersDeleted": 14,
+      "EventUsersDeactivated": 2,
+      "EventUsersSkipped": 0
     }
   }
 }
@@ -984,9 +990,11 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
   - Minden forduló (`OP.spResetRoundData` — kvíz + extra játékok): `OP.tblAnswerItem`, `OP.tblAnswer`, `OP.tblQuestionScore`, `OP.tblShadowScore`, `OP.tblRoundScore`, `OP.tblShadowRoundScore`, `OP.tblEventQuestionRecap`, `OP.tblQuestionReaction`, `OP.tblQuestionReactionLog` törlése; `OP.tblPenalty` minden aktív sor inaktiválása (`ActiveFlg = 0`); `OP.tblEventQuestion` státusz `pending`, óra/mozaik mezők NULL, EQ statisztikák `0`, `SyncFlg = 0`; `OP.tblRound` `RoundStatusID = pending`, `FocusedEventQuestionID = NULL`. (`Counts.Scores` = törölt score sorok + inaktivált `tblPenalty` sorok száma.)
   - Esemény-szintű OP állapot: `OP.tblEventSettings` (`Screen = "idle"`, `PlayerFace = "idle"`, `ScreenJson = NULL`, `AnswerStartedAtUtc = NULL`, `StateVersion = StateVersion + 1`; a konfigurációs oszlopok `DeskCountHint`, `MaxTeamSize`, `PlannedDurationMin`, `ShadowAwardFlg`, `CurrentFlg` megmaradnak), `OP.DisplayCast` törlése, `OP.tblDisplayBoard` törlése, `OP.tblBonusProof` törlése.
   - Csapatok / játékosok: az `OP.tblTeam` fix kabala-csapat sorok **megmaradnak** (`TeamsDeleted: 0`), minden csapattag kikerül (`OP.tblTeamMember` `ActiveFlg = 0`, `LastSeenUtc = NULL`).
+  - **Játékos résztvevők (`EJ.tblEventUser`, Játékos szerepkör):** a reset eltávolítja őket az eseményről — törli, vagy ha védett adat kapcsolódik hozzájuk (számla / jegy / AP stb.), `ActiveFlg = 0`-ra állítja. Számlálók a `Counts`-ban: `EventUsersDeleted`, `EventUsersDeactivated`, `EventUsersSkipped` (a kliens opcionálisként olvassa, hiányzó mező = régi szerver). A shadow (egyéni) eredménylista csak aktív csapattagot vagy shadow pontot listáz.
+  - **Kliens (FE):** az `Op.EventReset` után a játékos telefonja „Az esemény újraindult — Csatlakozz újra” állapotot mutat, **automatikusan nem csatlakozik újra**; a „Csatlakozás újra” gomb a szokásos belépési folyamatot indítja (OP eszköz-token: `/olimpub/join` → `POST /auth/device-join`; bejelentkezett játékos: `/join/:eventUid` → `POST /event/join` → `EJ.spJoinEvent`), ami **új** `EventUserID`-t hoz létre. A kvízmester / szervező / kijelző nem érintett.
   - Kapcsolatok: `OP.tblClientConnection` összes `gamer` + `display` kapcsolat törlése, `PTA.tblEventDisplayToken` (`Module = 'op'`) `TokenActiveFlg = 0`, `OP.tblDisplayToken` `ActiveFlg = 0`; SQL siker után a Function lezárja a SignalR kapcsolatokat (`event_{EventID}_gamer` és `event_{EventID}_display`, `reason=EventReset`) és invalidálja a connections cache-t.
   - SignalR: `Op.EventReset` (mind a 4 OP csoport: `_gamer`, `_gamemaster`, `_organizer`, `_display`) + `Op.ConnectionsChanged` (`_gamemaster`, `_organizer`, throttle nélkül).
-- **Mit NEM érint:** `EJ.tblEventUser`, jegyek, számlák, Stripe, `OP.tblQuestion` all-time statisztikák, `OP.tblQuestionStatsSeedBackup`, törzsadatok (`OP.tblKabala*`, `OP.tblTopic`, `OP.tblQuestion*`), esemény beállítások (`OP.tblEventSettingTopic`, `OP.tblEventSettingKabala`, `OP.tblMedia`, `OP.tblTeam` fix kabala sorok, fordulók/kérdéssor struktúrája), más események adatai, `AP.*` (Afterparty) táblák.
+- **Mit NEM érint:** a kvízmester / szervező / kijelző `EJ.tblEventUser` sorai, jegyek, számlák, Stripe, `OP.tblQuestion` all-time statisztikák, `OP.tblQuestionStatsSeedBackup`, törzsadatok (`OP.tblKabala*`, `OP.tblTopic`, `OP.tblQuestion*`), esemény beállítások (`OP.tblEventSettingTopic`, `OP.tblEventSettingKabala`, `OP.tblMedia`, `OP.tblTeam` fix kabala sorok, fordulók/kérdéssor struktúrája), más események adatai, `AP.*` (Afterparty) táblák.
 
 **Kivetítő (`Show*` és `CastDisplay`) `POST /api/op/game/change` request body példák:**
 

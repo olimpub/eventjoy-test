@@ -1,7 +1,7 @@
 <template>
   <q-page class="op-scope op-player-page">
     <OpPlayerMosaic
-      v-if="showQuestionStage && mosaicLive && !resultLock"
+      v-if="!resetRejoin && showQuestionStage && mosaicLive && !resultLock"
       :topic="mosaicTopic"
       :sort-label="mosaicSort"
       :paused="mosaicHold"
@@ -10,7 +10,7 @@
       :busy="mosaicBusy"
       @tip="onBuzz"
     />
-    <div v-else-if="showQuestionStage && stageQuestion">
+    <div v-else-if="!resetRejoin && showQuestionStage && stageQuestion">
       <OpPlayerStage
         :key="`${focusedQuestion?.id || 0}`"
         :question="stageQuestion"
@@ -83,13 +83,28 @@
           <h1 class="manage-panel__title">{{ eventName }}</h1>
         </section>
 
-        <section v-if="accessBlocked" class="op-player-denied" role="alert">
-          <q-icon name="sym_r_lock" size="32px" />
-          <p class="op-player-denied__title">Nem érjük el az estét</p>
-          <p class="op-player-denied__text">
-            A belépésed lejárt, vagy ehhez az eseményhez nincs jogod ezzel a fiókkal. Csatlakozz újra.
-          </p>
-          <button type="button" class="op-player-denied__btn" @click="rejoin">Újracsatlakozás</button>
+        <section
+          v-if="rejoinNeeded"
+          class="op-player-denied"
+          :class="{ 'is-reset': resetRejoin }"
+          role="alert"
+        >
+          <template v-if="resetRejoin">
+            <q-icon name="sym_r_restart_alt" size="36px" />
+            <p class="op-player-denied__title">Az esemény újraindult</p>
+            <p class="op-player-denied__text">
+              A játékosok kikerültek az eseményről. Csatlakozz újra.
+            </p>
+            <button type="button" class="op-player-denied__btn" @click="rejoin">Csatlakozás újra</button>
+          </template>
+          <template v-else>
+            <q-icon name="sym_r_lock" size="32px" />
+            <p class="op-player-denied__title">Nem érjük el az estét</p>
+            <p class="op-player-denied__text">
+              A belépésed lejárt, vagy ehhez az eseményhez nincs jogod ezzel a fiókkal. Csatlakozz újra.
+            </p>
+            <button type="button" class="op-player-denied__btn" @click="rejoin">Újracsatlakozás</button>
+          </template>
         </section>
         <OpPlayerBreak
           v-else-if="showBreak"
@@ -183,7 +198,7 @@ import { useMasterDataStore } from 'src/stores/masterData';
 import { useOlimpubStore } from 'src/stores/olimpub';
 import { nullableNumericId, readAxiosErrorMessage } from 'src/utils/apiPayload';
 import { eventPlayPhase, type EventPlayPhase } from 'src/utils/eventFlow';
-import { fetchEventJoinPreview, pickEventUid } from 'src/utils/eventJoin';
+import { eventJoinPath, fetchEventJoinPreview, pickEventUid } from 'src/utils/eventJoin';
 import { eventDatasheetKind } from 'src/utils/eventRoleNav';
 import '../theme.css';
 
@@ -241,6 +256,12 @@ const remoteStatusName = ref('');
 /** `GET /op/event` 401 / 403: a szerver nem enged be ebbe az eseménybe. */
 const accessDenied = ref<number | null>(null);
 const accessBlocked = computed(() => accessDenied.value != null || eventLiveJoinDenied.value != null);
+/**
+ * Op.EventReset után az érintett (játékos) résztvevő EventUser sora megszűnt: a telefon „Csatlakozz újra” állapotba
+ * kerül. Magától NEM csatlakozik újra, különben a Reset célja (a régi userek eltávolítása) elveszne.
+ */
+const resetRejoin = ref(false);
+const rejoinNeeded = computed(() => resetRejoin.value || accessBlocked.value);
 const localTeamId = ref<number | null>(null);
 let tick: number | null = null;
 
@@ -1330,6 +1351,19 @@ function forgetLocalTeam() {
 
 let lobbyInFlight = false;
 
+/** OP eszköz-token (becenéves belépés): a join oldalon át lehet újra belépni. */
+const isDeviceUser = computed(() => auth.user?.TokenKind === 'OpDevice');
+
+/**
+ * Az Op.ResetEvent csak a játékos résztvevőket távolítja el. Kvízmester / szervező (aki a játékos nézetet nyitotta meg)
+ * EventUser sora megmarad, ő nem kap „Csatlakozz újra” állapotot.
+ */
+const resetRemovesViewer = computed(() => {
+  if (isDeviceUser.value) return true;
+  const role = enteredRole.value;
+  return role != null && eventDatasheetKind(role, eventId.value) === 'player';
+});
+
 /**
  * Op.EventReset: a szerver mindent nullázott és leválasztotta a játékosokat. A store már kiürítette a tagságot és a
  * játékállapotot (`applyEventReset`); itt a helyi csapat-emlék, a mozaik tipp és a szünet/váró képernyő emléke törlődik,
@@ -1346,6 +1380,11 @@ watch(
     idleScreen.value = '';
     lastBreak.value = null;
     void syncMascotPackForTeam(null, { resetReason: 'store-reset' });
+    /* A játékos EventUser sora megszűnt: nincs mit lekérdezni (a GET 401 / 403 lenne), a játékos a gombbal csatlakozik. */
+    if (resetRemovesViewer.value) {
+      resetRejoin.value = true;
+      return;
+    }
     void refreshLobby();
   }
 );
@@ -1486,6 +1525,8 @@ function closePanel() {
 }
 
 async function refreshLobby() {
+  /* Reset után nincs tagság: nem pingeljük a szervert (nincs újrapróbálás, nincs hibaspam). */
+  if (resetRejoin.value) return;
   if (lobbyInFlight) return;
   lobbyInFlight = true;
   try {
@@ -1701,10 +1742,22 @@ useOpLiveResync(
     store.resetFullSync(eventId.value);
     return refreshLobby();
   },
-  { blocked: () => accessBlocked.value }
+  { blocked: () => rejoinNeeded.value }
 );
 
+/**
+ * Újracsatlakozás a meglévő belépési folyamattal (nincs új backend hívás, automatikus join sincs):
+ * - OP eszköz-token (becenév): `/olimpub/join` (OlimPub JoinPage: `resumeOpDevice` / `joinOpDevice` → `POST /auth/device-join`),
+ * - bejelentkezett játékos: `/join/:eventUid` (JoinPage: `joinEventByUid` → `POST /event/join` → `EJ.spJoinEvent`).
+ */
 function rejoin() {
+  if (!isDeviceUser.value) {
+    const uid = pickEventUid(dbEvent.value);
+    if (uid) {
+      void router.push(eventJoinPath(uid));
+      return;
+    }
+  }
   void router.push({ name: 'olimpub-join' });
 }
 
@@ -1884,7 +1937,27 @@ onUnmounted(() => {
   line-height: 1.4;
 }
 
+.op-player-denied.is-reset {
+  gap: 10px;
+  padding: 32px 20px calc(28px + env(safe-area-inset-bottom, 0px));
+  border-color: rgba(245, 185, 66, 0.4);
+  color: var(--op-gold, #f5b942);
+}
+
+.op-player-denied.is-reset .op-player-denied__title {
+  font-size: 1.35rem;
+}
+
+.op-player-denied.is-reset .op-player-denied__btn {
+  width: 100%;
+  max-width: 320px;
+  min-height: 56px;
+  margin-top: 14px;
+  font-size: 1.1rem;
+}
+
 .op-player-denied__btn {
+  min-height: 44px;
   margin-top: 8px;
   padding: 10px 22px;
   border: 0;
