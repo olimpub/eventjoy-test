@@ -27,6 +27,7 @@
         :accepting="!resultLock && !quizReading && !answerPaused"
         :post-verdict="postVerdictForStage"
         :post-verdict-anim="resultLock?.animPick ?? 0"
+        :already-sent="resultLock?.verdict === 'pending'"
         :mascot-video-src="resultMascotVideo"
         :mascot-poster="breakMascotPoster"
         :mascot-video-enabled="resultMascotEnabled"
@@ -184,7 +185,7 @@ import { useOpLiveResync } from '../useOpLiveResync';
 import { mosaicTrace, mosaicTraceEqId, mosaicTraceStateVersion } from '../opMosaicTrace';
 import { useOpMascotPack, type OpMascotPackStatusExtended } from '../useOpMascotPack';
 import type { OpMascotPlaybackOutcome } from '../components/OpMascotVideo.vue';
-import { readSubmitAnswerVerdict } from '../opLocalGrade';
+import { verdictFromRatio } from '../opLocalGrade';
 import { eventLiveJoinDenied } from 'src/services/signalrService';
 import OpPlayerBreak from '../components/OpPlayerBreak.vue';
 import OpPlayerLobby from '../components/OpPlayerLobby.vue';
@@ -532,7 +533,26 @@ const resultLock = ref<ResultLock | null>(null);
 const submittedEqIds = ref(new Set<number>());
 /** Mozaik: a kérdésre már született helyes döntés (Op.MosaicJudge) — a Stop pingig nem lehet újra tippelni. */
 const mosaicDecidedEqId = ref<number | null>(null);
-let pendingVerdictReloadTimer: number | null = null;
+/** Lezárás utáni eredmény-lekérés (GET újrapróbálkozás) időzítője; egyszerre csak egy fut. */
+let verdictResolveTimer: number | null = null;
+let verdictResolveTries = 0;
+let verdictResolveEqId: number | null = null;
+let verdictResolveBusy = false;
+let verdictResolveUnmounted = false;
+
+/** Külön függvény: így a TS nem szűkíti `null`-ra a `resultLock`-ot az `await` utáni ágakban. */
+function hasResultLock() {
+  return resultLock.value != null;
+}
+
+function cancelVerdictResolve() {
+  if (verdictResolveTimer != null) {
+    window.clearTimeout(verdictResolveTimer);
+    verdictResolveTimer = null;
+  }
+  verdictResolveTries = 0;
+  verdictResolveEqId = null;
+}
 
 const postVerdictForStage = computed(() => {
   const lock = resultLock.value;
@@ -588,10 +608,7 @@ function clearResultLock() {
   resultLock.value = null;
   mosaicDecidedEqId.value = null;
   submittedEqIds.value = new Set();
-  if (pendingVerdictReloadTimer != null) {
-    window.clearTimeout(pendingVerdictReloadTimer);
-    pendingVerdictReloadTimer = null;
-  }
+  cancelVerdictResolve();
 }
 
 /** Azok a kérdések, amelyeket ez a telefon ténylegesen futni látott — csak ezeknél lehet „Nem válaszoltál”. */
@@ -836,6 +853,162 @@ watch(
     if (lockEq != null && focusEq !== lockEq) clearResultLock();
   }
 );
+
+/* ---- Késleltetett eredmény (szerver: a saját ítélet csak a kérdés lezárása után olvasható az OpLive-ból) ---- */
+
+/** Lezárás utáni GET újrapróbák: az első a store saját (220 ms-os) GET-je után, utána ~1,5 mp-enként. */
+const VERDICT_RESOLVE_MAX_TRIES = 5;
+let verdictResolveSig = '';
+
+function isClosedStatus(value: unknown) {
+  const status = String(value ?? '').trim().toLowerCase();
+  return status === 'stopped' || status === 'closed';
+}
+
+/** A zárolt kérdés a szerver szerint lezárt-e (stop / korai lezárás / interlude). */
+function lockQuestionClosed(eqId: number): boolean {
+  const live = game.value.live;
+  if (live.Screen === 'interlude' && live.InterludeEventQuestionID === eqId) return true;
+  const row = game.value.questions.find((item) => item.id === eqId) ?? null;
+  if (live.ActiveExtraQuestionID === eqId || row?.ExtraGameId) {
+    if (isClosedStatus(live.ExtraQuestionStatus)) return live.ActiveExtraQuestionID === eqId;
+    return isClosedStatus(row?.StatusCode);
+  }
+  if (focusedQuestion.value?.id === eqId && isClosedStatus(live.QuestionStatus)) return true;
+  return isClosedStatus(row?.StatusCode);
+}
+
+/** Csak az adott `eventQuestionId` GET-ből érkezett, lezárás utáni eredménye; különben `null` (nem találunk ki ítéletet). */
+function readServerVerdictFor(eqId: number): 'ok' | 'bad' | null {
+  const live = game.value.live;
+  if (!live.MyAnswerSubmitted) return null;
+  if (!(live.MyAnswerEventQuestionIDs || []).includes(eqId)) return null;
+  /* A szerver a Correct/Ratio mezőket csak lezárt célkérdésnél tölti ki (aktív / pending: null), ezért a jelenléte maga a lezárás jele. */
+  if (live.MyAnswerCorrect === true) return 'ok';
+  if (live.MyAnswerCorrect === false) return 'bad';
+  if (live.MyAnswerRatio != null) return verdictFromRatio(live.MyAnswerRatio);
+  return null;
+}
+
+function scheduleVerdictResolve(eqId: number) {
+  if (verdictResolveUnmounted || verdictResolveTimer != null || verdictResolveBusy) return;
+  if (verdictResolveTries >= VERDICT_RESOLVE_MAX_TRIES) return;
+  const delay =
+    verdictResolveTries === 0
+      ? 600 + Math.floor(Math.random() * 800)
+      : 1200 + Math.floor(Math.random() * 600);
+  verdictResolveTimer = window.setTimeout(() => {
+    verdictResolveTimer = null;
+    void runVerdictResolve(eqId);
+  }, delay);
+}
+
+async function runVerdictResolve(eqId: number) {
+  const lock = resultLock.value;
+  const eventId = numericEventId.value;
+  if (!lock || lock.eventQuestionId !== eqId || lock.verdict !== 'pending' || eventId == null) return;
+  verdictResolveTries += 1;
+  verdictResolveBusy = true;
+  try {
+    await store.loadGame(String(eventId));
+  } catch {
+    /* hálózati hiba: a következő próba újra megpróbálja */
+  } finally {
+    verdictResolveBusy = false;
+  }
+  syncPendingVerdict();
+}
+
+/** Pending zár: ha a szerver már közölte az eredményt, azt állítja be; ha a kérdés lezárt, de még nincs eredmény, korlátozottan újratölt. */
+function syncPendingVerdict() {
+  const lock = resultLock.value;
+  if (!lock || lock.verdict !== 'pending') {
+    if (verdictResolveTimer != null || verdictResolveEqId != null) cancelVerdictResolve();
+    return;
+  }
+  const eqId = lock.eventQuestionId;
+  if (verdictResolveEqId !== eqId) {
+    cancelVerdictResolve();
+    verdictResolveEqId = eqId;
+    verdictResolveSig = '';
+  }
+  const verdict = readServerVerdictFor(eqId);
+  if (verdict) {
+    cancelVerdictResolve();
+    resultLock.value = { ...lock, verdict };
+    return;
+  }
+  if (!lockQuestionClosed(eqId)) return;
+  const live = game.value.live;
+  const sig = `${live.QuestionStatus}|${live.ExtraQuestionStatus}|${live.Screen}|${live.InterludeEventQuestionID ?? ''}`;
+  if (sig !== verdictResolveSig) {
+    verdictResolveSig = sig;
+    verdictResolveTries = 0;
+  }
+  scheduleVerdictResolve(eqId);
+}
+
+watch(
+  () => {
+    const live = game.value.live;
+    return [
+      resultLock.value?.eventQuestionId ?? null,
+      resultLock.value?.verdict ?? null,
+      focusedQuestion.value?.id ?? null,
+      live.QuestionStatus,
+      live.ExtraQuestionStatus,
+      live.Screen,
+      live.InterludeEventQuestionID ?? null,
+      live.MyAnswerSubmitted ?? false,
+      live.MyAnswerCorrect ?? null,
+      live.MyAnswerRatio ?? null,
+      (live.MyAnswerEventQuestionIDs || []).join(','),
+    ].join('|');
+  },
+  () => syncPendingVerdict(),
+  { immediate: true }
+);
+
+/* Oldalfrissítés / újracsatlakozás: ha a szerver szerint az aktív kérdésre már beküldtünk, „Elküldve” állapot, új beküldés nélkül. */
+watch(
+  () => {
+    const live = game.value.live;
+    return [
+      focusedQuestion.value?.id ?? null,
+      live.QuestionStatus,
+      live.ExtraQuestionStatus,
+      live.MyAnswerSubmitted ?? false,
+      (live.MyAnswerEventQuestionIDs || []).join(','),
+    ].join('|');
+  },
+  () => {
+    if (resultLock.value) return;
+    const q = focusedQuestion.value;
+    if (!q || isMosaicQuestion(q) || questionStatusOf(q) !== 'active') return;
+    const live = game.value.live;
+    if (!live.MyAnswerSubmitted || !(live.MyAnswerEventQuestionIDs || []).includes(q.id)) return;
+    markAlreadySubmitted(q.id);
+  },
+  { immediate: true }
+);
+
+/** A szerver szerint (GET vagy ALREADY_ANSWERED) már van beküldött válasz: semleges „Elküldve” zár, az eredmény lezáráskor jön. */
+function markAlreadySubmitted(eqId: number) {
+  if (focusedQuestion.value?.id !== eqId) return;
+  if (!submittedEqIds.value.has(eqId)) {
+    const next = new Set(submittedEqIds.value);
+    next.add(eqId);
+    submittedEqIds.value = next;
+  }
+  if (!resultLock.value) armResultLock(eqId, 'pending');
+}
+
+function readOpErrorCode(error: unknown): string {
+  const data = (error as { response?: { data?: unknown } } | null)?.response?.data;
+  if (!data || typeof data !== 'object') return '';
+  const row = data as Record<string, unknown>;
+  return String(row.ErrorCode ?? row.errorCode ?? '').trim().toUpperCase();
+}
 
 function questionWindowSec(q: { TimeSec?: number; QuestionID?: number | null; TypeCode?: string; Prompt?: string; id?: number } | null) {
   if (q?.QuestionID != null) {
@@ -1572,20 +1745,6 @@ async function refreshLobby() {
   }
 }
 
-function schedulePendingVerdictReload(eqId: number) {
-  if (pendingVerdictReloadTimer != null) {
-    window.clearTimeout(pendingVerdictReloadTimer);
-    pendingVerdictReloadTimer = null;
-  }
-  const eventId = numericEventId.value;
-  if (eventId == null) return;
-  pendingVerdictReloadTimer = window.setTimeout(() => {
-    pendingVerdictReloadTimer = null;
-    if (resultLock.value?.eventQuestionId !== eqId || resultLock.value.verdict !== 'pending') return;
-    void store.loadGame(String(eventId)).catch(() => undefined);
-  }, 6000);
-}
-
 async function onSubmitted(payload: Record<string, unknown>) {
   const q = focusedQuestion.value;
   if (!q || numericEventId.value == null) return;
@@ -1600,29 +1759,27 @@ async function onSubmitted(payload: Record<string, unknown>) {
   const started = (q.ExtraGameId ? startedAtMs.value : answerStartedMs.value) ?? clockAt.value;
   const elapsed = Math.max(0, Date.now() - (started ?? Date.now()));
   const eqId = q.id;
+  /* Az első beküldés végleges: egyszer már beküldött (vagy a szerver szerint már beküldött) kérdésre nincs újabb küldés. */
+  if (submittedEqIds.value.has(eqId) || hasResultLock()) return;
   const nextSubmitted = new Set(submittedEqIds.value);
   nextSubmitted.add(eqId);
   submittedEqIds.value = nextSubmitted;
-  /* A szerver az egyetlen igazság: indulás `pending`, ok/bad csak a submit válaszból. */
+  /* A szerver az egyetlen igazság, és az eredményt csak a kérdés lezárása után adja (OpLive.MyAnswer*):
+     beküldés után semleges „Elküldve” (pending zár), a HTTP-válaszból nem állítunk jó/rossz ítéletet. */
   armResultLock(eqId, 'pending');
   try {
-    const res = await submitOpAnswer(numericEventId.value, {
+    await submitOpAnswer(numericEventId.value, {
       eventQuestionId: eqId,
       items: buildOpAnswerItems(q, payload),
       elapsedMs: Math.min(cap, Math.max(0, elapsed)),
       extra: Boolean(q.ExtraGameId),
     });
-    const fromHttp = readSubmitAnswerVerdict(res);
-    if (fromHttp && resultLock.value?.eventQuestionId === eqId) {
-      if (pendingVerdictReloadTimer != null) {
-        window.clearTimeout(pendingVerdictReloadTimer);
-        pendingVerdictReloadTimer = null;
-      }
-      resultLock.value = { ...resultLock.value, verdict: fromHttp };
-    } else if (!fromHttp && resultLock.value?.eventQuestionId === eqId) {
-      schedulePendingVerdictReload(eqId);
+  } catch (error) {
+    if (readOpErrorCode(error) === 'ALREADY_ANSWERED') {
+      /* A szerver már fogadott választ erre a kérdésre: marad az „Elküldve” állapot, az eredmény lezáráskor jön. */
+      markAlreadySubmitted(eqId);
+      return;
     }
-  } catch {
     submitFailed.value += 1;
     if (resultLock.value?.eventQuestionId === eqId) clearResultLock();
     else {
@@ -1821,6 +1978,8 @@ watch(
 onUnmounted(() => {
   if (tick != null) window.clearInterval(tick);
   stopGapPolling();
+  verdictResolveUnmounted = true;
+  cancelVerdictResolve();
   store.stopPlayerSync(eventId.value);
 });
 </script>
