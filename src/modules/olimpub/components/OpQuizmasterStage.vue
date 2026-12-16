@@ -19,6 +19,23 @@
           Pontozás
         </button>
       </div>
+      <div
+        v-if="headerClockVisible"
+        class="op-qm__hclock"
+        :class="{ 'is-read': headerClockIsRead, 'is-urgent': headerClockUrgent }"
+        aria-live="polite"
+        :aria-label="
+          headerClockIsRead ? `Felolvasás, ${clockSec} másodperc` : `Válaszidő, ${clockSec} másodperc`
+        "
+      >
+        <template v-if="headerClockIsRead">
+          <span class="op-qm__hclock-cap">{{ clockCaption }}</span>
+          <b>{{ clockSec }}</b>
+        </template>
+        <template v-else>
+          <b>{{ clockSec }}</b><span class="op-qm__hclock-unit"> mp</span>
+        </template>
+      </div>
       <button
         v-if="showSound"
         type="button"
@@ -686,6 +703,22 @@ const clockCaption = computed(() => {
   return 'Válaszidő';
 });
 
+const headerClockVisible = computed(() => {
+  if (!started.value || props.spoken || tipper.value) return false;
+  const p = phase.value;
+  return p === 'read' || p === 'play' || p === 'paused';
+});
+
+const headerClockIsRead = computed(
+  () => phase.value === 'read' || (phase.value === 'paused' && pausedFrom.value === 'read')
+);
+
+const headerClockUrgent = computed(() => {
+  if (headerClockIsRead.value) return false;
+  const sec = clockSec.value;
+  return sec > 0 && sec <= 5;
+});
+
 const playLabel = computed(() => (phase.value === 'paused' ? 'Folytatás' : 'Indítás'));
 const shownTime = computed(() => (scrubbing.value ? scrub.value : audioNow.value));
 const seekPct = computed(() => (audioDur.value > 0 ? Math.min(100, (shownTime.value / audioDur.value) * 100) : 0));
@@ -784,6 +817,9 @@ watch(
 
 watch(phase, (next, prev) => {
   if (next === 'ready' && prev !== 'ready') resetMusicGate();
+  if ((next === 'read' || next === 'play') && (prev === 'ready' || prev === 'done')) {
+    soundOpen.value = false;
+  }
 });
 
 function clockText(sec: number) {
@@ -2033,6 +2069,50 @@ onUnmounted(() => {
 
 .op-qm__close.is-end {
   margin-left: auto;
+}
+
+.op-qm__hclock {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  max-width: min(32vw, 128px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  color: #4ade80;
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.op-qm__hclock.is-read {
+  border-color: rgba(245, 185, 66, 0.4);
+  color: #f5b942;
+}
+
+.op-qm__hclock-cap {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.op-qm__hclock-unit {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.op-qm__hclock.is-urgent {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fb923c;
+}
+
+.op-qm__hclock.is-urgent b {
+  color: #f87171;
 }
 
 .op-qm__tone {
