@@ -1013,12 +1013,13 @@ const manualStage = computed(() => {
   return String(round?.RoundTypeCode || '') === 'manual_display';
 });
 
-/** Párbaj (duel_speed): nincs 3 mp felolvasás, a kérdés opciókkal és órával indul. A Gyorsasági (fast_5) és a fő kvíz megtartja a „következő kérdés" bevezetőt. */
+/** Párbaj (duel_speed) és Gyorsasági (fast_5): az óra azonnal indul, nincs 3 mp felolvasás. A fő kvíz megtartja a bevezetőt (main_quiz). */
 const noReadingRound = computed(() => {
   const row = focusedQuestion.value;
   if (!row) return false;
   const round = game.value.rounds.find((item) => item.id === row.RoundID);
-  return normalizeRoundTypeCode(round?.RoundTypeCode) === 'duel_speed';
+  const code = normalizeRoundTypeCode(round?.RoundTypeCode);
+  return code === 'duel_speed' || code === 'fast_5';
 });
 
 const stageQuestion = computed(() => {
