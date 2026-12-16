@@ -663,12 +663,18 @@ export interface OpLiveState {
   NextTypeCode?: string;
   /** `Screen === 'interlude'`: a lezárt kérdés azonosítója (a szerver `ScreenJson`-jából). */
   InterludeEventQuestionID?: number | null;
-  /** Interlude képernyőn: a bejelentkezett játékos beküldött-e választ erre a kérdésre. */
+  /** A bejelentkezett játékos beküldött-e választ a célkérdésre (aktív kérdésnél is, nem csak interludekor). */
   MyAnswerSubmitted?: boolean;
-  /** Interlude képernyőn: a szerver ítélete a játékos válaszáról (`null` = nem válaszolt / nem interlude). */
+  /** A szerver ítélete a játékos válaszáról — CSAK lezárt (`stopped`/`closed`) célkérdésnél kitöltött, egyébként `null`. */
   MyAnswerCorrect?: boolean | null;
-  /** Interlude képernyőn: `OP.tblAnswer.Ratio` (`0`..`1`), ha beküldött. */
+  /** `OP.tblAnswer.Ratio` (`0`..`1`) — ugyanúgy csak lezárt célkérdésnél, ha beküldött. */
   MyAnswerRatio?: number | null;
+  /**
+   * Azok a kérdésazonosítók, amelyekre a `MyAnswer*` mezők a GET pillanatában vonatkoztak (interlude:
+   * `InterludeEventQuestionID`, egyébként a fókuszált / aktív kérdés). Pingek nem írják át, ezért egy későbbi
+   * kérdés ítéletéhez soha nem rendelhető egy korábbi GET elavult eredménye.
+   */
+  MyAnswerEventQuestionIDs?: number[];
   /** Interlude képernyőn: a `ScreenPayload` játékosnak szóló része (megoldás szövege, következő típus, sorszám). */
   Interlude?: OpLiveInterlude | null;
 }
@@ -1588,6 +1594,7 @@ export function normalizeOpLive(rows: unknown[], displayCast?: unknown[]): OpLiv
     NextQuestionNo: nullableNumericId(base.NextQuestionNo ?? base.nextQuestionNo),
     NextTypeCode: String(base.NextTypeCode ?? base.nextTypeCode ?? '').trim(),
     ...readOpLiveInterlude(base),
+    ...readOpLiveMyAnswer(base),
   };
 }
 
@@ -1601,15 +1608,46 @@ function boolOrNull(value: unknown): boolean | null {
   return null;
 }
 
+/**
+ * `OpLive` saját válasz mezői (docs/api-contracts.md): `MyAnswerSubmitted` beküldés után azonnal igaz (aktív kérdésnél is),
+ * `MyAnswerCorrect` / `MyAnswerRatio` csak lezárt (`stopped`/`closed`) célkérdésnél kitöltött. Minden képernyőn olvassuk.
+ */
+function readOpLiveMyAnswer(base: Record<string, unknown>): Partial<OpLiveState> {
+  const screen = String(base.Screen ?? base.screen ?? '').trim().toLowerCase();
+  const status = String(base.QuestionStatus ?? base.questionStatus ?? base.StatusCode ?? '').trim().toLowerCase();
+  const interludeId = nullableNumericId(
+    base.InterludeEventQuestionID ?? base.interludeEventQuestionID
+  );
+  const activeId = nullableNumericId(base.ActiveEventQuestionID ?? base.activeEventQuestionID ?? base.EventQuestionID);
+  const focusId = nullableNumericId(
+    base.FocusedEventQuestionID ?? base.focusedEventQuestionID ?? base.FocusEventQuestionID
+  );
+  const extraId = nullableNumericId(base.ActiveExtraQuestionID ?? base.activeExtraQuestionID ?? base.ExtraQuestionID);
+  const targets: number[] = [];
+  if (screen === 'interlude' && interludeId != null) {
+    targets.push(interludeId);
+  } else {
+    const main = status === 'active' ? activeId ?? focusId : focusId ?? activeId;
+    if (main != null) targets.push(main);
+    if (extraId != null && !targets.includes(extraId)) targets.push(extraId);
+  }
+  const submitted = boolOrNull(base.MyAnswerSubmitted ?? base.myAnswerSubmitted) === true;
+  const ratioRaw = base.MyAnswerRatio ?? base.myAnswerRatio;
+  const ratioNum = ratioRaw == null || ratioRaw === '' ? null : Number(ratioRaw);
+  return {
+    MyAnswerSubmitted: submitted,
+    MyAnswerCorrect: submitted ? boolOrNull(base.MyAnswerCorrect ?? base.myAnswerCorrect) : null,
+    MyAnswerRatio: submitted && ratioNum != null && Number.isFinite(ratioNum) ? ratioNum : null,
+    MyAnswerEventQuestionIDs: targets,
+  };
+}
+
 /** `OpLive` interlude mezői (docs/api-contracts.md): csak `Screen === 'interlude'` mellett van értékük. */
 function readOpLiveInterlude(base: Record<string, unknown>): Partial<OpLiveState> {
   const screen = String(base.Screen ?? base.screen ?? '').trim().toLowerCase();
   if (screen !== 'interlude') {
     return {
       InterludeEventQuestionID: null,
-      MyAnswerSubmitted: false,
-      MyAnswerCorrect: null,
-      MyAnswerRatio: null,
       Interlude: null,
     };
   }
@@ -1630,19 +1668,12 @@ function readOpLiveInterlude(base: Record<string, unknown>): Partial<OpLiveState
     }
     return undefined;
   };
-  const submitted = boolOrNull(base.MyAnswerSubmitted ?? base.myAnswerSubmitted) === true;
-  const ratioRaw = base.MyAnswerRatio ?? base.myAnswerRatio;
-  const ratioNum = ratioRaw == null || ratioRaw === '' ? null : Number(ratioRaw);
-  const ratio = submitted && Number.isFinite(ratioNum) ? ratioNum : null;
   return {
     InterludeEventQuestionID: nullableNumericId(
       base.InterludeEventQuestionID ??
         base.interludeEventQuestionID ??
         pick('EventQuestionID', 'EventQuestionId', 'ExtraQuestionID', 'ExtraQuestionId')
     ),
-    MyAnswerSubmitted: submitted,
-    MyAnswerCorrect: submitted ? boolOrNull(base.MyAnswerCorrect ?? base.myAnswerCorrect) : null,
-    MyAnswerRatio: ratio,
     Interlude: {
       correctText:
         boolOrNull(pick('ShowCorrect', 'showCorrect')) === false

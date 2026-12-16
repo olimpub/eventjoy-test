@@ -271,6 +271,8 @@ const props = withDefaults(
     /** Beküldés utáni helyi ítélet — a kérdésoldal zárolva marad a következő Indításig. */
     postVerdict?: 'ok' | 'bad' | 'skip' | null;
     postVerdictAnim?: number;
+    /** A szerver szerint már beküldött válasz (pl. oldalfrissítés után): „Elküldve”, új beküldés nélkül. */
+    alreadySent?: boolean;
     /** Csapat kabalája: manifest `correct` / `wrong` / `waiting` klip (object URL). */
     mascotVideoSrc?: string | null;
     mascotPoster?: string;
@@ -302,6 +304,7 @@ const props = withDefaults(
     submitFailed: 0,
     postVerdict: null,
     postVerdictAnim: 0,
+    alreadySent: false,
     mascotVideoSrc: null,
     mascotPoster: '',
     mascotVideoEnabled: false,
@@ -462,7 +465,7 @@ function finishIntro() {
 
 function startIntro() {
   stopIntro();
-  if (props.postVerdict) {
+  if (props.postVerdict || props.alreadySent) {
     intro.value = null;
     return;
   }
@@ -579,6 +582,16 @@ watch(
   }
 );
 
+/* A szerver már fogadta a választ (pl. oldalfrissítés után érkező OpLive): semleges „Elküldve”, nincs újabb beküldés. */
+watch(
+  () => props.alreadySent,
+  (sent) => {
+    if (!sent || props.postVerdict) return;
+    locked.value = true;
+    verdict.value = 'sent';
+  }
+);
+
 function pickReact(id: string) {
   if (reactTapCount.value >= OP_REACT_MAX_TAPS_PER_QUESTION) return;
   const now = Date.now();
@@ -683,11 +696,14 @@ watch(
       seededPrompt = prompt;
       mixSeed.value = Math.floor(Math.random() * 1e9) + 1;
     }
-    if (!props.postVerdict) {
+    if (props.postVerdict) {
+      locked.value = true;
+    } else if (props.alreadySent) {
+      locked.value = true;
+      verdict.value = 'sent';
+    } else {
       locked.value = false;
       verdict.value = null;
-    } else {
-      locked.value = true;
     }
     reaction.value = null;
     reactTapCount.value = 0;

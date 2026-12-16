@@ -835,18 +835,35 @@ Példa `OpEventQuestions[]` sor játékosnak (`order`/`match`/`category` determi
 }
 ```
 
-**`OpLive` interlude mezők (`Screen === "interlude"`, `OP.spGetEventData`):**
+**`OpLive` saját válasz és interlude mezők (`OP.spGetEventData`):**
 
-Ha `OP.tblEventSettings.Screen = 'interlude'`, az egysoros `OpLive` dataset közvetlenül az `es.ScreenJson`-ból olvassa ki az interlude kérdésazonosítót (még akkor is, ha az aktív forduló fókuszált `eq` sora eltér vagy `null`), és visszaadja a hitelesített játékos saját válaszállapotát az adott interlude kérdésre:
+Az egysoros `OpLive` dataset a hitelesített játékos (`@MyEventUserID`) saját válaszállapotát az aktuálisan releváns kérdésre adja vissza: `es.Screen = 'interlude'` esetén az `es.ScreenJson`-ból kiolvasott `InterludeEventQuestionID`-re (támogatva az `EventQuestionID` / `ExtraQuestionID` kulcsokat), egyébként az aktív forduló (normál `main_quiz` vagy extra játék) fókuszált `eq.id` kérdésére. **Késleltetett kiértékelés:** `MyAnswerCorrect` és `MyAnswerRatio` kizárólag lezárt (`StatusCode IN ('stopped', 'closed')`) kérdésnél töltődik ki — aktív (`active`) vagy `pending` kérdésnél akkor is `null`, ha a játékos már beküldte a válaszát (`MyAnswerSubmitted = true`). Nem-QM / nem-szervező játékos `GET` soha nem kap `CorrectJson`, `SubmittedTotal`, `CorrectTotal` vagy `FastestNickname` mezőket a kérdéssorokban / `OpLive` mezőkben.
 
 | Mező | SQL típus | JSON típus | Viselkedés |
 |---|---|---|---|
-| `InterludeEventQuestionID` | `INT NULL` | `number \| null` | `es.Screen = 'interlude'` esetén `JSON_VALUE(es.ScreenJson, '$.EventQuestionID')` (fallback: `$.EventQuestionId`, `$.Payload.EventQuestionID`); egyébként `null`. |
-| `MyAnswerSubmitted` | `BIT` | `boolean` | `true`, ha `es.Screen = 'interlude'`, `@MyEventUserID` feloldott, és létezik az adott `@EventID`-hez tartozó aktív `OP.tblAnswer` sor (`EventQuestionID = InterludeEventQuestionID`, `EventUserID = @MyEventUserID`, `ActiveFlg = 1`); egyébként `false`. |
-| `MyAnswerCorrect` | `BIT NULL` | `boolean \| null` | `true`, ha `MyAnswerSubmitted = true` és `CorrectFlg = 1` (`Ratio IS NULL OR Ratio >= 1.0000`); `false`, ha `MyAnswerSubmitted = true` és hibás/részleges; `null`, ha nem adott be választ, nem `interlude` képernyőn van, vagy `@MyEventUserID` `null` (pl. kivetítő token). |
-| `MyAnswerRatio` | `DECIMAL(5,4) NULL` | `number \| null` | A játékos `OP.tblAnswer.Ratio` értéke (`0.0000`..`1.0000`), ha `MyAnswerSubmitted = true`; egyébként `null`. |
+| `InterludeEventQuestionID` | `INT NULL` | `number \| null` | `es.Screen = 'interlude'` esetén `JSON_VALUE(es.ScreenJson, '$.EventQuestionID')` (fallback: `$.EventQuestionId`, `$.ExtraQuestionID`, `$.ExtraQuestionId`, `$.Payload.EventQuestionID`, `$.Payload.ExtraQuestionID`); egyébként `null`. |
+| `MyAnswerSubmitted` | `BIT` | `boolean` | `true`, ha `@MyEventUserID` feloldott, és a cél kérdésre (`COALESCE(InterludeEventQuestionID, eq.id)`) létezik az adott `@EventID`-hez tartozó aktív `OP.tblAnswer` sor (`EventUserID = @MyEventUserID`, `ActiveFlg = 1`) — aktív és lezárt kérdésnél egyaránt; egyébként `false`. |
+| `MyAnswerCorrect` | `BIT NULL` | `boolean \| null` | Csak lezárt kérdésnél (`eq.StatusCode IN ('stopped', 'closed')`) töltődik ki: `true`, ha `MyAnswerSubmitted = true` és `CorrectFlg = 1` (`Ratio IS NULL OR Ratio >= 1.0000`); `false`, ha `MyAnswerSubmitted = true` és hibás/részleges. Aktív (`active`) vagy `pending` kérdésnél, hiányzó válasznál vagy `@MyEventUserID IS NULL` esetén (pl. kivetítő token) mindig `null`. |
+| `MyAnswerRatio` | `DECIMAL(5,4) NULL` | `number \| null` | A játékos `OP.tblAnswer.Ratio` értéke (`0.0000`..`1.0000`), ha `MyAnswerSubmitted = true` **és** a cél kérdés lezárt (`StatusCode IN ('stopped', 'closed')`); egyébként `null`. |
 
-Példa `OpLive` részlet hitelesített játékosnál `interlude` képernyőn:
+Példa `OpLive` részlet hitelesített játékosnál aktív (még nem lezárt) beküldött kérdésnél:
+
+```json
+{
+  "OpLive": {
+    "StateVersion": 41,
+    "Screen": "question",
+    "EventQuestionID": 456,
+    "QuestionStatus": "active",
+    "InterludeEventQuestionID": null,
+    "MyAnswerSubmitted": true,
+    "MyAnswerCorrect": null,
+    "MyAnswerRatio": null
+  }
+}
+```
+
+Példa `OpLive` részlet hitelesített játékosnál lezárt (`stopped`) kérdésnél vagy `interlude` képernyőn:
 
 ```json
 {
@@ -870,7 +887,7 @@ Példa `OpLive` részlet hitelesített játékosnál `interlude` képernyőn:
 }
 ```
 
-Ha `OpLive.Screen !== "interlude"`, akkor `InterludeEventQuestionID`, `MyAnswerCorrect` és `MyAnswerRatio` értéke `null`, `MyAnswerSubmitted` pedig `false`. `interlude` képernyőn, ha a játékos nem adott be választ (vagy kivetítő tokennél, ahol `@MyEventUserID` `NULL`), `MyAnswerSubmitted` `false`, míg `MyAnswerCorrect` és `MyAnswerRatio` `null`.
+Ha nincs aktív/fókuszált kérdés és `OpLive.Screen !== "interlude"`, akkor `InterludeEventQuestionID`, `MyAnswerCorrect` és `MyAnswerRatio` értéke `null`, `MyAnswerSubmitted` pedig `false`. Ugyanez igaz, ha a játékos nem adott be választ, vagy kivetítő tokennél (`@MyEventUserID IS NULL`). Extra játékoknál (`duel_speed`, `fast_5`, stb.) ugyanez a szabály érvényes: az aktív/lezárt extra kérdés `eq.id` / `InterludeEventQuestionID` alapján aktív állapotban `MyAnswerCorrect`/`MyAnswerRatio` `null`, lezárás (`stopped`) után kitöltött.
 
 #### `GET /api/op/leaderboard/{eventId}`
 
@@ -1197,7 +1214,7 @@ Siker: boríték, a kliens a kicsomagolt objektumot adja tovább. Akciók és pa
     - `null`, ha a kérdéshez nincs nem üres helyes válasz beállítva.
   - `ShowCorrect` (JSON `boolean`, SQL `BIT`): `true`, ha `CorrectAnswerText` elérhető (nem `null` és nem üres), egyébként `false`. (Inline jelenik meg az interlude összefoglalóban, nem külön reveal képernyő.)
 - **Statisztika életciklus (normál `main_quiz`, nem-`no_options` kérdések):**
-  - `Op.SubmitAnswer` + `Op.React`: `Op.SubmitAnswer` HTTP 200 válasza kizárólag `{ "ReturnValue": 1 }` (soha nem tartalmaz `Correct` vagy `Ratio` mezőt, és a SignalR broadcast sem). Minden válaszbeküldés és minden reakció növeli/frissíti az `OP.tblEventQuestion` statisztikáit (`SubmittedTotal`, `CorrectTotal` ha `CorrectFlg = 1 AND Ratio >= 1.0`, `FastestElapsedSec`/`FastestNickname`/`FastestTeamName`, `ReactHeart`/`ReactLaugh`/`ReactFire`/`ReactSad`/`ReactPoop`). Minden `Op.React` számít (`OP.tblQuestionReactionLog` + EQ számláló), az `OP.tblQuestionReaction` egyedi `(EventQuestionID, EventUserID)` UPSERT érintetlen marad.
+  - `Op.SubmitAnswer` + `Op.React`: `Op.SubmitAnswer` HTTP 200 válasza kizárólag `{ "ReturnValue": 1, "ReturnDescription": "Sikeres válaszadás" }` (soha nem tartalmaz `MyAnswerCorrect`, `MyAnswerRatio`, `Correct` vagy `Ratio` mezőt, és a SignalR broadcast sem). Az első beküldött válasz végleges (újraküldés HTTP `400` `ErrorCode: "ALREADY_ANSWERED"`, SQL `50034`). Minden első válaszbeküldés és minden reakció növeli/frissíti az `OP.tblEventQuestion` statisztikáit (`SubmittedTotal`, `CorrectTotal` ha `CorrectFlg = 1 AND Ratio >= 1.0`, `FastestElapsedSec`/`FastestNickname`/`FastestTeamName`, `ReactHeart`/`ReactLaugh`/`ReactFire`/`ReactSad`/`ReactPoop`). Minden `Op.React` számít (`OP.tblQuestionReactionLog` + EQ számláló), az `OP.tblQuestionReaction` egyedi `(EventQuestionID, EventUserID)` UPSERT érintetlen marad.
   - `Op.StopQuestion` / `Op.StopExtraQuestion`: **nem** vált `interlude` képernyőre és **nem** küld `Op.ShowInterlude` pinget; normál kvíznél biztosítja, hogy az `OP.tblEventQuestion` statisztikák naprakészek legyenek, és `OP.tblEventQuestionRecap` pillanatfelvételt ment.
   - `Op.CloseRound`: a `SyncFlg = 0` normál `OP.tblEventQuestion` sorokat összevonja `OP.tblQuestion`-be (`MIN` leggyorsabb logikával), majd `SyncFlg = 1`-re állítja.
   - `Op.ResetRound` / `Op.ReopenQuestion`: nullázza az érintett `OP.tblEventQuestion` statisztikákat és `SyncFlg = 0`-ra állítja (és törli a recap/reakció/reakció-log sorokat); az `OP.tblQuestion` érintetlen marad.
@@ -1333,10 +1350,20 @@ Példa `Payload` (request `POST /api/op/game/change` és SignalR gyökér / `Pay
 
 - **Időmérés:** szerveroldali `UtcNow - AnswerStartedAtUtc`, `[0, TimeSec * 1000]` közé szorítva, a felső határ felett legfeljebb `1000 ms` elfogadási türelemmel (`TimeSec * 1000`-re szorítva); efelett HTTP `400` lejárt-kérdés hiba (`{ "ReturnValue": -1, "ReturnDescription": "A kérdés már le van zárva vagy nem is aktív!" }`). Szünetelő vagy el nem indított óránál HTTP `400` (`{ "ReturnValue": -1, "ReturnDescription": "A kérdés szünetel vagy még felolvasás alatt van!" }`).
 - **Kiértékelés:** kizárólag a beküldött `Items` és a DB `tblQuestionCorrectAnswer` / `tblQuestionOption` alapján; `Ratio` mindig `[0.0000, 1.0000]` közé szorítva. Strukturált típusok (`single`, `multi`, `order`, `match`, `category`) `OptionID` / `MatchOptionID` (és `order`-nél `SortIndex`) alapon értékelődnek; `freetext` NFD Unicode ékezet-eltávolítással, kisbetűsítéssel, szóköz-összevonással és Levenshtein/fuzzy/token egyezéssel. A pontozás (`Op.StopQuestion`) a szerveren tárolt `ElapsedMs` / `CorrectFlg` / `Ratio` oszlopokat használja (negatív `ElapsedMs` nem ad `1.0` sebességbónuszt).
-- **HTTP 200 válasz (`Op.SubmitAnswer`, csak a beküldő kliens):** `{ "ReturnValue": 1, "MyAnswerCorrect"?: boolean, "MyAnswerRatio"?: number }` — **nem** megy SignalR broadcastba. A játékos kliens §7.4 szerint helyben is értékel (`olimpub.md`); ezek a mezők tartalék / egyeztetés. **Interlude:** vékony `Op.ShowInterlude` ping (`Screen`, közös statok) — **nem** kötelező tömeges `GET /op/event` a személyes ítélethez.
+- **Első válasz végleges (normál és extra kérdésekre egyaránt):** ha a játékosnak (`@CallerEventUserID`) már van `ActiveFlg = 1` válasza az adott `EventQuestionID`-re (`OP.tblAnswer`, tranzakción belüli `UPDLOCK, HOLDLOCK` védelemmel), az SP `THROW 50034`-et dob, és a korábbi válasz, statisztika és pontozás érintetlen marad. HTTP `400 BadRequest` válasz:
 
 ```json
-{ "ReturnValue": 1, "MyAnswerCorrect": true, "MyAnswerRatio": 1.0 }
+{
+  "ReturnValue": -1,
+  "ErrorCode": "ALREADY_ANSWERED",
+  "ReturnDescription": "Már beküldtél választ erre a kérdésre!"
+}
+```
+
+- **HTTP 200 válasz (`Op.SubmitAnswer`, csak a beküldő kliens):** kizárólag `{ "ReturnValue": 1, "ReturnDescription": "Sikeres válaszadás" }` — **soha** nem tartalmaz `MyAnswerCorrect` vagy `MyAnswerRatio` mezőt (és SignalR broadcastba sem megy kiértékelés). A saját eredmény (`MyAnswerCorrect`, `MyAnswerRatio`) csak a kérdés lezárása (`StatusCode = 'stopped'`) után válik olvashatóvá a `GET /api/op/event/{id}` `OpLive` datasetben.
+
+```json
+{ "ReturnValue": 1, "ReturnDescription": "Sikeres válaszadás" }
 ```
 
 - **HTTP 200 válasz (egyéb `Op.*` akciók):**
