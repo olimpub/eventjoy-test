@@ -235,6 +235,7 @@ import {
 } from '../constants';
 import { resolveOpMediaUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
+import { useOpWakeLock } from '../useOpWakeLock';
 import { mosaicTrace, mosaicTraceEqId, mosaicTraceStateVersion } from '../opMosaicTrace';
 import { opTrace } from '../opTrace';
 import { useOpMascotPack, type OpMascotPackStatusExtended } from '../useOpMascotPack';
@@ -2001,6 +2002,7 @@ async function onJoinTeam(teamId: number) {
 }
 /* Belépéskor teljes betöltés (kérdések megoldással), utána a GET csak az állapotot kéri (`?scope=live`). */
 store.startPlayerSync(eventId.value);
+useOpWakeLock();
 const { resyncNow } = useOpLiveResync(
   numericEventId,
   () => {
