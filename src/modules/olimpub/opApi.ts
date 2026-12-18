@@ -55,6 +55,12 @@ export interface OpEventPayload {
   hasQuestionsDataset: boolean;
   live: OpLiveState;
   displayCast: Record<string, unknown> | null;
+  /** `ServerUtcNow`, ha a GET válasz hordozza (különben üres). */
+  serverUtcNow?: string;
+  /** Időmérés (naplóhoz és óramintához): a HTTP kérés indulása / vége (Date.now()), méret bájtban, ha ismert. */
+  httpStartedAt?: number;
+  httpEndedAt?: number;
+  bytes?: number | null;
 }
 
 function asRow(value: unknown): Record<string, unknown> | null {
@@ -197,13 +203,26 @@ export async function fetchOpEvent(
   eventId: number | string,
   opts?: { live?: boolean }
 ): Promise<OpEventPayload> {
+  const httpStartedAt = Date.now();
   const response = await api.get(`/op/event/${eventId}`, {
     skipErrorNotify: true,
     headers: kioskHeaders(eventId),
     ...(opts?.live ? { params: { scope: 'live' } } : {}),
   });
+  const httpEndedAt = Date.now();
   const data = expandOpPayload(unwrapApiPayload(response.data));
   throwIfApiFailed(data, 'Az Olimpub esemény betöltése sikertelen.');
+  /* A GET formátuma nem változott; ha a válasz mégis hordoz `ServerUtcNow`-t (gyökér vagy burkolt), óramintának jó. */
+  const rawRoot = asRow(response.data);
+  const serverUtcNow = String(
+    data.ServerUtcNow ?? data.serverUtcNow ?? rawRoot?.ServerUtcNow ?? rawRoot?.serverUtcNow ?? ''
+  );
+  const lengthHeader = Number((response.headers as Record<string, unknown> | undefined)?.['content-length']);
+  const bytes = Number.isFinite(lengthHeader) && lengthHeader > 0
+    ? lengthHeader
+    : typeof response.data === 'string'
+      ? response.data.length
+      : null;
   const questionRows = pickDataset(data, 'OpEventQuestions', 'opEventQuestions', 'EventQuestions');
   const questions = normalizeOpEventQuestions(questionRows, eventId);
   const repoQuestions = normalizeOpRepoQuestions(
@@ -262,6 +281,10 @@ export async function fetchOpEvent(
     displayCast:
       (pickDataset(data, 'OpDisplayCast', 'DisplayCast', 'opDisplayCast')[0] as Record<string, unknown> | undefined) ||
       null,
+    serverUtcNow,
+    httpStartedAt,
+    httpEndedAt,
+    bytes,
   };
 }
 

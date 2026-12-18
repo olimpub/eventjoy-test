@@ -113,6 +113,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { OpDisplayClockPhase } from '../opDisplayChannel';
+import { opTrace } from '../opTrace';
 
 const props = withDefaults(
   defineProps<{
@@ -140,8 +141,14 @@ const props = withDefaults(
     correctText?: string;
     tipName?: string;
     tipTeam?: string;
+    /**
+     * Óra nélküli (`clockPhase === ''`) állapotban a komponens előnézeti demó-visszaszámlálót futtat (QM előnézet).
+     * Valódi esemény alatt (kijelző) `false`: az óra nem pörög magától, és nincs szimulált beküldés / emoji.
+     */
+    demoLoop?: boolean;
   }>(),
   {
+    demoLoop: true,
     topic: '',
     face: 'quiz',
     mediaUrl: null,
@@ -303,7 +310,8 @@ function tick() {
   if (leftMs.value <= 0) {
     leftMs.value = 0;
     stopClock();
-    restart = window.setTimeout(() => start(), 700);
+    /* A demó-ciklus csak előnézetben forog; valódi eseménynél (demoLoop=false) nincs újraindítás. */
+    if (props.demoLoop) restart = window.setTimeout(() => start(), 700);
   }
 }
 
@@ -325,6 +333,11 @@ function stop() {
 function start() {
   stop();
   reset();
+  if (!props.demoLoop) {
+    /* Valódi esemény, de még nincs óra-fázis: állókép (teljes idő), a demó nem indul. */
+    leftMs.value = totalMs.value;
+    return;
+  }
   timer = window.setInterval(tick, 80);
 }
 
@@ -397,6 +410,12 @@ watch(
 );
 
 onMounted(() => {
+  opTrace('OpDisplayQuestion mounted', {
+    prompt: (props.prompt || '').slice(0, 40),
+    clockPhase: props.clockPhase,
+    clockEndsAt: props.clockEndsAt || null,
+    demoLoop: props.demoLoop,
+  });
   if (synced.value) followClock();
   else start();
 });

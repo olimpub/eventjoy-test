@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, type Ref } from 'vue';
+import { onMounted, onUnmounted, ref, type Ref } from 'vue';
 import * as signalR from '@microsoft/signalr';
 import {
   eventLiveHubState,
@@ -6,6 +6,7 @@ import {
   onEventLiveJoined,
 } from 'src/services/signalrService';
 import { useOlimpubStore } from 'src/stores/olimpub';
+import { opTrace } from './opTrace';
 
 const CHECK_MS = 10_000;
 /** Ennyi csend után egy GET, hátha a socket élőnek látszik, de már nem visz semmit. */
@@ -22,15 +23,16 @@ const BLOCKED_GAP_MS = 60_000;
 export function useOpLiveResync(
   eventId: Readonly<Ref<number | null>>,
   reload: () => unknown,
-  opts?: { blocked?: () => boolean }
+  opts?: { blocked?: () => boolean; quietMs?: () => number }
 ) {
   const store = useOlimpubStore();
   let timer: number | null = null;
   let stopJoined: () => void = () => {};
-  let lastReloadAt = 0;
+  const lastReloadAt = ref(0);
 
-  function run() {
-    lastReloadAt = Date.now();
+  function run(reason = 'check') {
+    lastReloadAt.value = Date.now();
+    opTrace('resync run', { eventId: eventId.value, reason });
     try {
       void Promise.resolve(reload()).catch(() => undefined);
     } catch {
@@ -44,22 +46,23 @@ export function useOpLiveResync(
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     const now = Date.now();
     if (opts?.blocked?.()) {
-      if (now - lastReloadAt >= BLOCKED_GAP_MS) run();
+      if (now - lastReloadAt.value >= BLOCKED_GAP_MS) run('blocked');
       return;
     }
-    const lastSync = Math.max(store.getGame(id).loadedAt || 0, store.pingAt || 0, lastReloadAt);
+    const lastSync = Math.max(store.getGame(id).loadedAt || 0, store.pingAt || 0, lastReloadAt.value);
     const stale =
       eventLiveHubState.value !== signalR.HubConnectionState.Connected || eventLiveJoinedId.value !== id;
-    if (stale && now - lastReloadAt >= STALE_MIN_GAP_MS) {
-      run();
+    if (stale && now - lastReloadAt.value >= STALE_MIN_GAP_MS) {
+      run('hub stale');
       return;
     }
-    if (now - lastSync >= QUIET_MS) run();
+    const quiet = opts?.quietMs?.() ?? QUIET_MS;
+    if (now - lastSync >= quiet) run('quiet');
   }
 
   onMounted(() => {
     stopJoined = onEventLiveJoined((join) => {
-      if (eventId.value && join.eventId === eventId.value) run();
+      if (eventId.value && join.eventId === eventId.value) run('group joined');
     });
     timer = window.setInterval(check, CHECK_MS);
   });
@@ -68,4 +71,11 @@ export function useOpLiveResync(
     stopJoined();
     if (timer != null) window.clearInterval(timer);
   });
+
+  return {
+    /** Azonnali GET + teljes szinkron (kézi kapcsolat-gomb). */
+    resyncNow: (reason = 'manual') => run(reason),
+    /** Utolsó GET / resync (a zombi-kapcsolat UI-hoz). */
+    lastReloadAt,
+  };
 }

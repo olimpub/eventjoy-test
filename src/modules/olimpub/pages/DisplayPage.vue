@@ -69,7 +69,8 @@
 
     <OpDisplayQuestion
       v-else-if="command.face === 'question'"
-      :key="`${command.title}-${command.sortLabel}-${command.prompt}`"
+      :key="questionKey"
+      :demo-loop="false"
       :prompt="command.prompt"
       :sort-label="command.sortLabel"
       :topic="command.title"
@@ -244,6 +245,9 @@ import OpWaitingRoom from '../components/OpWaitingRoom.vue';
 import { opReactGlyph } from '../constants';
 import { fetchOpLeaderboard } from '../opApi';
 import { castCarriesTip, commandFromCast, displayScoreScope, type OpDisplayCommand } from '../opDisplayChannel';
+import { parseOpUtcMs } from '../opData';
+import { opTrace, opTraceEventQuestionId, opTraceStateVersion } from '../opTrace';
+import type { OpPingEntry } from 'src/stores/olimpub';
 import { fetchOpMediaManifest } from '../opMedia';
 import { resolveOpQuestionImageUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
@@ -485,8 +489,96 @@ function syncReveal() {
   revealTimer = window.setTimeout(step, 40);
 }
 
-function apply(next: OpDisplayCommand | null) {
+/**
+ * A kérdés-komponens stabil kulcsa: `kérdésazonosító-indítás-nonce`. Nem függ a ping / GET / Cast alapú slide
+ * `title` / `sortLabel` / `prompt` eltéréseitől (a GET nem adja a Title-t / SortLabel-t), így ugyanannak a kérdésnek
+ * a frissítése (resync, kép-patch, újracast) nem építi újra a komponenst. Új kulcs: másik kérdés, vagy Reopen.
+ */
+const questionKey = ref('q-0');
+let questionKeyEqId: number | null = null;
+let questionKeyPrompt = '';
+let questionKeyNonce = 0;
+
+function liveQuestionEqId(): number | null {
+  const id = eventId.value;
+  return id ? mosaicTraceLiveEqId(store.getGame(id).live) : null;
+}
+
+/** Az új slide ugyanaz a kérdés-e, mint ami most látszik (azonos azonosító; ha a prompt mindkét oldalon ismert, az is). */
+function sameDisplayedQuestion(next: OpDisplayCommand, eqId: number | null): boolean {
+  const current = command.value;
+  if (current?.face !== 'question') return false;
+  const eqSame = eqId != null && questionKeyEqId != null ? eqId === questionKeyEqId : eqId == null && questionKeyEqId == null;
+  const promptSame = !next.prompt || !questionKeyPrompt || next.prompt === questionKeyPrompt;
+  return eqSame && promptSame;
+}
+
+function questionClockSummary(cmd: OpDisplayCommand | null) {
+  return cmd?.face === 'question'
+    ? { phase: cmd.clockPhase, clockEndsAt: cmd.clockEndsAt || null, leftMs: cmd.clockLeftMs, hold: cmd.clockHold }
+    : null;
+}
+
+/** Időmérés: minden óra-írás a kijelzőn (régi és új `clockEndsAt`). */
+function traceDisplayClock(
+  source: string,
+  before: OpDisplayCommand | null,
+  after: OpDisplayCommand | null,
+  meta: Record<string, unknown> = {}
+) {
+  const a = questionClockSummary(before);
+  const b = questionClockSummary(after);
+  if (!b || (a && a.phase === b.phase && a.clockEndsAt === b.clockEndsAt && a.leftMs === b.leftMs && a.hold === b.hold)) return;
+  const live = eventId.value ? store.getGame(eventId.value).live : null;
+  opTrace('display clock write', {
+    source,
+    eventId: eventId.value,
+    eventQuestionId: liveQuestionEqId(),
+    stateVersion: live?.StateVersion || null,
+    answerStartedAtUtc: live?.AnswerStartedAtUtc ?? null,
+    oldPhase: a?.phase ?? null,
+    newPhase: b.phase,
+    oldClockEndsAt: a?.clockEndsAt ?? null,
+    newClockEndsAt: b.clockEndsAt,
+    oldClockLeftMs: a?.leftMs ?? null,
+    newClockLeftMs: b.leftMs,
+    ...meta,
+  });
+}
+
+/** Kérdés-slide kiírása a kijelzőn + a komponens kulcsának kezelése. `source`: ping / GET / cast / resync. */
+function apply(
+  next: OpDisplayCommand | null,
+  source = 'cast',
+  opts: { eventQuestionId?: number | null; fresh?: boolean } = {}
+) {
+  const before = command.value;
+  if (next?.face === 'question') {
+    const eqId = opts.eventQuestionId ?? liveQuestionEqId();
+    const same = !opts.fresh && sameDisplayedQuestion(next, eqId);
+    if (same && before?.face === 'question') {
+      /* Ugyanaz a kérdés: a már ismert cím / sorszám megmarad (a GET és a ping nem hordozza). */
+      if (!next.title && before.title) next.title = before.title;
+      if (!next.sortLabel && before.sortLabel) next.sortLabel = before.sortLabel;
+    } else {
+      questionKeyNonce += 1;
+      questionKey.value = `${eqId ?? 'p'}-${questionKeyNonce}`;
+      opTrace('display question shown', {
+        source,
+        eventId: eventId.value,
+        eventQuestionId: eqId,
+        stateVersion: opTraceStateVersion(store.lastPingCast) ?? store.getGame(eventId.value).live.StateVersion ?? null,
+        key: questionKey.value,
+        phase: next.clockPhase,
+        prompt: (next.prompt || '').slice(0, 40),
+        fresh: Boolean(opts.fresh),
+      });
+    }
+    questionKeyEqId = eqId;
+    if (next.prompt) questionKeyPrompt = next.prompt;
+  }
   command.value = next;
+  traceDisplayClock(source, before, next);
   syncReveal();
   syncStanding();
 }
@@ -516,15 +608,23 @@ async function scopedResultRows(next: OpDisplayCommand) {
   return null;
 }
 
+/** A Cast kifejezetten hordozott kérdésazonosítója (csak Event/ExtraQuestionID; a `QuestionID` tárház-azonosító lehet). */
+function castEventQuestionId(raw: unknown): number | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const body = raw as Record<string, unknown>;
+  const n = Number(body.EventQuestionID ?? body.eventQuestionId ?? body.ExtraQuestionID ?? body.extraQuestionId);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** Újabb vetítés érvényteleníti a még töltő régebbit (a ShowLeaderboard GET ne írja felül a QM animált tábláját). */
 let castSeq = 0;
 
-async function applyCast(raw: unknown) {
+async function applyCast(raw: unknown, source = 'cast') {
   const next = commandFromCast(raw);
   if (!next) return;
   const seq = ++castSeq;
   if (next.face !== 'results') {
-    apply(next);
+    apply(next, source, { eventQuestionId: castEventQuestionId(raw) });
     return;
   }
   const current = command.value;
@@ -568,7 +668,7 @@ async function applyCast(raw: unknown) {
     /* a helyi Cast sorai maradnak */
   }
   if (seq !== castSeq) return;
-  apply(next);
+  apply(next, source);
 }
 
 function applyPingCast() {
@@ -642,6 +742,26 @@ function clockEndsAtFrom(next: OpDisplayCommand, fallback: number) {
   return fallback;
 }
 
+/** Vékony cast: üres TipName csak futó play-nél törli a tippelőt; paused/hold/read-nél a meglévő marad. */
+function mergeThinCastTip(
+  raw: unknown,
+  current: OpDisplayCommand,
+  next: OpDisplayCommand
+): { tipName: string; tipTeam: string } {
+  if (!castCarriesTip(raw)) {
+    return { tipName: current.tipName, tipTeam: current.tipTeam };
+  }
+  const name = String(next.tipName || '').trim();
+  if (name) {
+    return { tipName: name, tipTeam: next.tipTeam || '' };
+  }
+  const playRunning = next.clockPhase === 'play' && !next.clockHold;
+  if (playRunning) {
+    return { tipName: '', tipTeam: '' };
+  }
+  return { tipName: current.tipName, tipTeam: current.tipTeam };
+}
+
 /**
  * Op.CastDisplay ping és a GET `displayCast` közös útja.
  * Vékony pingnél (`fromServer` = false) az óra azonnal frissül, a tartalom a mentett Castból jön.
@@ -656,6 +776,7 @@ function applyDisplayCast(raw: unknown, fromServer = false) {
   }
   if (next?.face === 'question' && !next.prompt) {
     if (current?.face === 'question') {
+      const thinSource = fromServer ? 'GET cast (thin)' : 'cast (thin)';
       command.value = {
         ...current,
         clockPhase: next.clockPhase || current.clockPhase,
@@ -663,13 +784,10 @@ function applyDisplayCast(raw: unknown, fromServer = false) {
         clockLeftMs: next.clockLeftMs || current.clockLeftMs,
         clockTotalMs: next.clockTotalMs || current.clockTotalMs,
         clockEndsAt: clockEndsAtFrom(next, current.clockEndsAt),
-        /* Ha a ping kifejezetten hordozza a tippelőt, az az irányadó (üres = nincs tippelő, a felirat eltűnik);
-           ha a mező hiányzik (vékony ping), a meglévő marad. */
-        ...(castCarriesTip(raw)
-          ? { tipName: next.tipName, tipTeam: next.tipName ? next.tipTeam : '' }
-          : { tipName: current.tipName, tipTeam: current.tipTeam }),
+        ...mergeThinCastTip(raw, current, next),
         mediaUrl: next.mediaUrl || current.mediaUrl,
       };
+      traceDisplayClock(thinSource, current, command.value);
       const castBody = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
       const buzzTrace = store.lastBuzz;
       mosaicTrace('display cast received', {
@@ -692,7 +810,7 @@ function applyDisplayCast(raw: unknown, fromServer = false) {
     scheduleFullCast();
     return;
   }
-  void applyCast(raw);
+  void applyCast(raw, fromServer ? 'GET cast' : 'cast');
 }
 
 function stopDraw() {
@@ -736,10 +854,20 @@ watch(
   () => spinDraw()
 );
 
+/**
+ * A válaszidő vége a HELYI órán, a szerveridő-eltolással kompenzálva. Ha nincs érvényes `AnswerStartedAtUtc`,
+ * a mostani időponttól számol (a régi viselkedés). `serverOffsetMs` = 0, amíg nincs ServerUtcNow minta.
+ */
+function clockEndsAtLocal(answerStartedAtUtc: unknown, timeSec: number): number {
+  const started = parseOpUtcMs(answerStartedAtUtc == null ? null : String(answerStartedAtUtc));
+  const startedLocal = started != null ? started - store.serverOffsetMs : Date.now();
+  return startedLocal + timeSec * 1000;
+}
+
 function questionSlide(body: Record<string, unknown>, phase: 'read' | 'play' | 'paused' | 'done') {
   const timeSec = Number(body.TimeSec ?? body.timeSec) || command.value?.timeSec || 20;
-  const started = Date.parse(String(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc ?? ''));
-  const endsAt = phase === 'play' ? (Number.isFinite(started) ? started : Date.now()) + timeSec * 1000 : 0;
+  /* A szerver által adott kezdés (UTC, Z nélkül is) a helyi órára váltva: `started + timeSec*1000 - serverOffsetMs`. */
+  const endsAt = phase === 'play' ? clockEndsAtLocal(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc, timeSec) : 0;
   const image = String(body.ImageUrl ?? body.imageUrl ?? body.MediaUrl ?? body.mediaUrl ?? '');
   return commandFromCast({
     ...body,
@@ -1011,97 +1139,184 @@ watch(
   }
 );
 
+/** A kérdés / óra pingek, amelyeket a sorszámozott ping-napló alapján, érkezési sorrendben dolgozunk fel. */
+function isClockQuestionAction(action: string) {
+  return (
+    action === 'Op.StartQuestion' ||
+    action === 'Op.NextQuestion' ||
+    action === 'Op.ReopenQuestion' ||
+    action === 'Op.StartExtraQuestion' ||
+    action === 'Op.StartClock' ||
+    action === 'Op.PauseQuestion' ||
+    action === 'Op.StopQuestion' ||
+    action === 'Op.StopExtraQuestion'
+  );
+}
+
+function bodyFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || String(value ?? '').toLowerCase() === 'true';
+}
+
+/**
+ * Egy kérdés-indító / óra / szünet / lezáró ping feldolgozása a ping saját törzsével (nem a `lastPing*` mezőkkel),
+ * így egy keretben érkező két ping közül (pl. StartQuestion + StartClock) egyik sem vész el.
+ */
+function handleClockPing(entry: OpPingEntry) {
+  const action = entry.action;
+  const body = entry.body;
+  const current = command.value;
+  if (pendingTip && action !== 'Op.StartClock' && action !== 'Op.PauseQuestion') {
+    /* Elavult tippet nem tartunk meg: lezárás / új kérdés ürít. Ha a tárolt tipp újabb a pingnél
+       (felcserélt érkezési sorrend), megmarad. */
+    const pingVersion = entry.stateVersion;
+    const newer = pendingTip.stateVersion != null && pingVersion != null && pendingTip.stateVersion > pingVersion;
+    if (!newer) dropPendingTip(action, { pingStateVersion: pingVersion });
+  }
+  if (
+    action === 'Op.StartQuestion' ||
+    action === 'Op.NextQuestion' ||
+    action === 'Op.ReopenQuestion' ||
+    action === 'Op.StartExtraQuestion'
+  ) {
+    /* Idempotens szerver: futó óránál a ping a jelenlegi AnswerStartedAtUtc-t hordozza → nem olvasási fázis. */
+    const running = parseOpUtcMs(String(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc ?? '')) != null &&
+      !bodyFlag(body.ClockPaused ?? body.clockPaused);
+    const next = questionSlide(body, running ? 'play' : 'read');
+    if (next?.prompt || next?.mediaUrl) {
+      /* A ping minden megjelenítéshez szükséges mezőt hordoz: nincs azonnali GET (a store késleltetett tartaléka marad). */
+      apply(next, 'ping', {
+        eventQuestionId: opTraceEventQuestionId(body),
+        fresh: action === 'Op.ReopenQuestion',
+      });
+    } else {
+      opTrace('display start ping without question fields → resync', {
+        eventId: eventId.value,
+        action,
+        stateVersion: entry.stateVersion,
+        bodyKeys: Object.keys(body),
+      });
+      void resyncDisplay().catch(() => undefined);
+    }
+    return;
+  }
+  if (action === 'Op.StartClock') {
+    const timeSec = Number(body.TimeSec ?? body.timeSec) || current?.timeSec || 20;
+    const liveStarted = eventId.value ? store.getGame(eventId.value).live.AnswerStartedAtUtc : null;
+    const endsAt = clockEndsAtLocal(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc ?? liveStarted, timeSec);
+    if (current?.face === 'question') {
+      if (current.clockPhase === 'play' && !current.clockHold && Math.abs(current.clockEndsAt - endsAt) < 60) {
+        /* Ismételt (idempotens) StartClock: ugyanaz a vég → az óra nem indul újra. */
+        opTrace('display StartClock no-op (same clockEndsAt)', {
+          eventId: eventId.value,
+          stateVersion: entry.stateVersion,
+          clockEndsAt: endsAt,
+        });
+        return;
+      }
+      const nextCommand: OpDisplayCommand = {
+        ...current,
+        clockPhase: 'play',
+        clockHold: false,
+        clockTotalMs: timeSec * 1000,
+        clockLeftMs: timeSec * 1000,
+        clockEndsAt: endsAt,
+        timeSec,
+      };
+      traceDisplayClock('ping StartClock', current, nextCommand, { stateVersion: entry.stateVersion });
+      command.value = nextCommand;
+    } else {
+      const next = questionSlide(body, 'play');
+      if (next) apply(next, 'ping', { eventQuestionId: opTraceEventQuestionId(body) });
+    }
+    return;
+  }
+  if (action === 'Op.PauseQuestion') {
+    if (current?.face !== 'question') return;
+    const hold = entry.hold !== false;
+    const hasStart = parseOpUtcMs(String(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc ?? '')) != null;
+    /* Felolvasás alatti szünet vége: a válaszóra még nem indult (nincs AnswerStartedAtUtc), a QM még olvas, az
+       Op.StartClock indítja az órát — a kijelző ne ugorjon közben `play`-be (kettős újraindítás). */
+    if (!hold && current.clockPhase === 'read' && !hasStart) {
+      opTrace('display resume ping ignored (still reading)', { eventId: eventId.value, stateVersion: entry.stateVersion });
+      return;
+    }
+    const left = Number(body.ClockLeftMs ?? body.LeftMs ?? body.leftMs ?? body.RemainingMs) || current.clockLeftMs;
+    /* Folytatásnál a szerver újraszámolt kezdéséből számolunk (szerveridő-kompenzálva); anélkül a maradék időből. */
+    const timeSec = Number(body.TimeSec ?? body.timeSec) || current.timeSec || 20;
+    const endsAt = hold
+      ? 0
+      : hasStart
+        ? clockEndsAtLocal(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc, timeSec)
+        : Date.now() + left;
+    const nextCommand: OpDisplayCommand = {
+      ...current,
+      clockPhase: hold ? 'paused' : 'play',
+      clockHold: false,
+      clockLeftMs: left,
+      clockEndsAt: endsAt,
+    };
+    traceDisplayClock('ping PauseQuestion', current, nextCommand, { hold, stateVersion: entry.stateVersion });
+    command.value = nextCommand;
+    return;
+  }
+  if (action === 'Op.StopQuestion' || action === 'Op.StopExtraQuestion') {
+    if (current?.face !== 'question') return;
+    const nextCommand: OpDisplayCommand = {
+      ...current,
+      clockPhase: 'done',
+      clockHold: false,
+      clockLeftMs: 0,
+      clockEndsAt: 0,
+      tipName: '',
+      tipTeam: '',
+    };
+    traceDisplayClock('ping StopQuestion', current, nextCommand, { stateVersion: entry.stateVersion });
+    command.value = nextCommand;
+  }
+}
+
+let handledPingSeq = store.pingSeq;
+
+/**
+ * Önálló számláló (mint a kvízmesternél): a tipp akkor is megérkezik, ha a buzz után azonnal
+ * Op.CastDisplay / Presence ping jön, és a `lastPingAction` már nem Op.MosaicBuzz.
+ * A QM Castja késhet vagy elmaradhat: a szerver pingjéből (tippelő) a kivetítő maga is megmutatja.
+ */
 watch(
-  () => store.pingAt,
+  () => store.buzzSeq,
   () => {
+    const buzz = store.lastBuzz;
+    if (!buzz || buzz.eventId !== eventId.value) return;
+    showServerTip(buzz.nickname, buzz.teamName, buzz.leftMs, 'buzz ping');
+  }
+);
+
+watch(
+  () => store.pingSeq,
+  () => {
+    /* A kérdés / óra pingeket mind, érkezési sorrendben dolgozzuk fel (egy keretben jövő pingek egyike se vész el). */
+    const fresh = store.pingsSince(handledPingSeq, eventId.value);
+    handledPingSeq = store.pingSeq;
+    for (const entry of fresh) {
+      if (isClockQuestionAction(entry.action)) handleClockPing(entry);
+    }
     const current = command.value;
     if (store.lastPingEventId !== eventId.value) return;
     const action = store.lastPingAction;
+    if (isClockQuestionAction(action)) return;
     const body = (store.lastPingCast || {}) as Record<string, unknown>;
     if (pendingTip) {
-      /* Elavult tippet nem tartunk meg: lezárás / döntés / új kérdés ürít. Indításnál és lezárásnál a ping
-         StateVersion-je dönt: ha a tárolt tipp újabb a pingnél (felcserélt érkezési sorrend), megmarad. */
       if (action === 'Op.MosaicJudge') {
         dropPendingTip('Op.MosaicJudge');
-      } else if (
-        action === 'Op.StopQuestion' ||
-        action === 'Op.StopExtraQuestion' ||
-        action === 'Op.StartQuestion' ||
-        action === 'Op.NextQuestion' ||
-        action === 'Op.ReopenQuestion' ||
-        action === 'Op.StartExtraQuestion' ||
-        action === 'Op.StartExtra'
-      ) {
+      } else if (action === 'Op.StartExtra') {
         const pingVersion = mosaicTraceStateVersion(body);
         const newer =
           pendingTip.stateVersion != null && pingVersion != null && pendingTip.stateVersion > pingVersion;
         if (!newer) dropPendingTip(action, { pingStateVersion: pingVersion });
       }
     }
-    if (
-      action === 'Op.StartQuestion' ||
-      action === 'Op.NextQuestion' ||
-      action === 'Op.ReopenQuestion' ||
-      action === 'Op.StartExtraQuestion'
-    ) {
-      const next = questionSlide(body, 'read');
-      if (next?.prompt || next?.mediaUrl) {
-        apply(next);
-        if (!next.mediaUrl) void resyncDisplay().catch(() => undefined);
-      } else void resyncDisplay().catch(() => undefined);
-      return;
-    }
-    if (action === 'Op.StartClock') {
-      const timeSec = Number(body.TimeSec ?? body.timeSec) || current?.timeSec || 20;
-      const started = Date.parse(String(body.AnswerStartedAtUtc ?? body.answerStartedAtUtc ?? ''));
-      const endsAt = (Number.isFinite(started) ? started : Date.now()) + timeSec * 1000;
-      if (current?.face === 'question') {
-        command.value = {
-          ...current,
-          clockPhase: 'play',
-          clockHold: false,
-          clockTotalMs: timeSec * 1000,
-          clockLeftMs: timeSec * 1000,
-          clockEndsAt: endsAt,
-          timeSec,
-        };
-      } else {
-        const next = questionSlide(body, 'play');
-        if (next) apply(next);
-      }
-      return;
-    }
-    if (action === 'Op.PauseQuestion') {
-      if (current?.face !== 'question') return;
-      const hold = store.lastPingHold !== false;
-      const left = Number(body.ClockLeftMs ?? body.LeftMs ?? body.leftMs) || current.clockLeftMs;
-      command.value = {
-        ...current,
-        clockPhase: hold ? 'paused' : 'play',
-        clockHold: false,
-        clockLeftMs: left,
-        clockEndsAt: hold ? 0 : Date.now() + left,
-      };
-      return;
-    }
-    if (action === 'Op.StopQuestion' || action === 'Op.StopExtraQuestion') {
-      if (current?.face !== 'question') return;
-      command.value = {
-        ...current,
-        clockPhase: 'done',
-        clockHold: false,
-        clockLeftMs: 0,
-        clockEndsAt: 0,
-        tipName: '',
-        tipTeam: '',
-      };
-      return;
-    }
-    if (action === 'Op.MosaicBuzz') {
-      /* A QM Castja késhet vagy elmaradhat: a szerver pingjéből (tippelő) a kivetítő maga is megmutatja. */
-      showServerTip(store.lastPingNickname, store.lastPingTeamName, store.lastPingLeftMs, 'buzz ping');
-      return;
-    }
+    /* Az Op.MosaicBuzz-t a `store.buzzSeq` watch kezeli (megbízhatóan, akkor is, ha utána CastDisplay / Presence jön). */
+    if (action === 'Op.MosaicBuzz') return;
     if (action === 'Op.MosaicJudge') {
       /* Tipp feloldva (helyes → vége, helytelen → kiesik): a felirat eltűnik. A QM Castja hozza a további órát. */
       if (current?.face === 'question' && (current.tipName || current.tipTeam)) {
@@ -1178,7 +1393,7 @@ async function resyncDisplay(opts: { liveExtraQuestion?: boolean } = {}) {
     const cast = game.displayCast;
     const next = commandFromCast(cast || { Face: 'interlude' });
     if (next) {
-      apply(next);
+      apply(next, 'resync');
       return;
     }
   }
@@ -1224,7 +1439,7 @@ async function resyncDisplay(opts: { liveExtraQuestion?: boolean } = {}) {
         previousClockPhase: prevCmd?.clockPhase ?? null,
         tipName: live.MosaicTipName || '',
       });
-      apply(next);
+      apply(next, 'resync', { eventQuestionId: extraQid });
       return;
     }
   }
@@ -1270,7 +1485,7 @@ async function resyncDisplay(opts: { liveExtraQuestion?: boolean } = {}) {
       phase
     );
     if (next) {
-      apply(next);
+      apply(next, 'resync', { eventQuestionId: qid });
       return;
     }
   }

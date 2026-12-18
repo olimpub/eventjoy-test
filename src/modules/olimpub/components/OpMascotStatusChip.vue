@@ -3,13 +3,29 @@
     v-if="hasTeam"
     class="op-mascot-chip"
     role="status"
-    :class="[chipClass, { 'is-compact': compact }]"
+    :class="[
+      chipClass,
+      { 'is-compact': compact, 'is-tappable': tapRevealActions && status === 'ready', 'is-actions-open': actionsOpen },
+    ]"
     :aria-label="ariaLabel"
+    :tabindex="tapRevealActions && status === 'ready' ? 0 : undefined"
+    @click="onChipTap"
+    @keydown.enter.prevent="onChipTap"
+    @keydown.space.prevent="onChipTap"
   >
     <div class="op-mascot-chip__row">
       <template v-if="status === 'ready'">
         <q-icon name="check_circle" size="16px" class="op-mascot-chip__icon op-mascot-chip__icon--ok" />
         <span class="op-mascot-chip__text">Animációk betöltve</span>
+        <button
+          v-if="tapRevealActions && actionsOpen"
+          type="button"
+          class="op-mascot-chip__btn"
+          aria-label="Plüss animációk újratöltése"
+          @click.stop="$emit('download')"
+        >
+          Letöltés
+        </button>
       </template>
 
       <template v-else-if="status === 'partial'">
@@ -74,7 +90,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { OpMascotPlaybackOutcome } from './OpMascotVideo.vue';
 import type { OpMascotPackStatusExtended } from '../useOpMascotPack';
 
@@ -87,9 +103,26 @@ const props = withDefaults(
     hasTeam: boolean;
     compact?: boolean;
     lastPlayback?: { outcome: OpMascotPlaybackOutcome; reason?: string } | null;
+    /** Ready állapotban: érintésre megjelenik a letöltés / újratöltés gomb. */
+    tapRevealActions?: boolean;
   }>(),
-  { compact: false, lastPlayback: null }
+  { compact: false, lastPlayback: null, tapRevealActions: false }
 );
+
+const actionsOpen = ref(false);
+
+watch(
+  () => props.status,
+  () => {
+    actionsOpen.value = false;
+  }
+);
+
+function onChipTap(ev?: Event) {
+  if (!props.tapRevealActions || props.status !== 'ready') return;
+  if (ev?.target && (ev.target as HTMLElement).closest('.op-mascot-chip__btn')) return;
+  actionsOpen.value = !actionsOpen.value;
+}
 
 defineEmits<{
   download: [];
@@ -176,6 +209,14 @@ const ariaLabel = computed(() => {
 .op-mascot-chip.is-ready {
   border-color: rgba(74, 222, 128, 0.45);
   background: rgba(74, 222, 128, 0.1);
+}
+
+.op-mascot-chip.is-tappable {
+  cursor: pointer;
+}
+
+.op-mascot-chip.is-actions-open.is-ready {
+  border-radius: 14px;
 }
 
 .op-mascot-chip.is-partial {

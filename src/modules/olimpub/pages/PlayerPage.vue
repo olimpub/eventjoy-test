@@ -1,5 +1,82 @@
 <template>
   <q-page class="op-scope op-player-page">
+    <header v-if="!resetRejoin && !rejoinNeeded" class="op-player-top">
+      <RoleSwitchChip
+        v-if="hasMultipleRoles"
+        class="op-player-top__role"
+        :event-id="eventId"
+        :current="enteredRole"
+        :roles="enterableRoles"
+      />
+      <div
+        v-if="connState === 'live'"
+        class="op-player-top__row"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="op-player-top__conn">
+          <button
+            type="button"
+            class="op-live-conn__chip op-live-conn__chip--tap"
+            :aria-expanded="connActionsOpen"
+            aria-controls="op-conn-actions"
+            @click="connActionsOpen = !connActionsOpen"
+          >
+            <i class="op-live-conn__dot" aria-hidden="true" />
+            <span class="op-live-conn__label">{{ connLabel }}</span>
+          </button>
+          <button
+            v-if="connActionsOpen"
+            id="op-conn-actions"
+            type="button"
+            class="op-live-conn__action"
+            :disabled="connBusy"
+            @click="reconnectLive"
+          >
+            {{ connBusy ? 'Kapcsolódás…' : 'Csatlakozás újra' }}
+          </button>
+        </div>
+        <OpMascotStatusChip
+          v-if="mascotChipHasTeam"
+          compact
+          tap-reveal-actions
+          :status="mascotPack.status.value"
+          :done="mascotLoadDone"
+          :total="mascotLoadTotal"
+          :ratio="mascotLoadRatio"
+          :has-team="mascotChipHasTeam"
+          :last-playback="mascotChipPlayback"
+          @download="forceMascotDownload"
+        />
+      </div>
+      <div
+        v-else-if="showConnCta"
+        class="op-live-conn"
+        :class="`is-${connState}`"
+        role="status"
+        aria-live="polite"
+      >
+        <button
+          type="button"
+          class="op-live-conn__cta"
+          :disabled="connBusy"
+          @click="reconnectLive"
+        >
+          <span class="op-live-conn__row">
+            <i class="op-live-conn__dot" aria-hidden="true" />
+            <span class="op-live-conn__label">{{ connLabel }}</span>
+          </span>
+          <span v-if="connState === 'offline'" class="op-live-conn__hint">
+            Nem érkeznek élő frissítések. Érintsd meg az újracsatlakozáshoz.
+          </span>
+          <span v-else-if="connState === 'reconnecting'" class="op-live-conn__hint">
+            Kapcsolódás folyamatban — újra is próbálhatod.
+          </span>
+          <span class="op-live-conn__btn">{{ connBusy ? 'Kapcsolódás…' : 'Csatlakozás újra' }}</span>
+        </button>
+      </div>
+    </header>
+
     <OpPlayerMosaic
       v-if="!resetRejoin && showQuestionStage && mosaicLive && !resultLock"
       :topic="mosaicTopic"
@@ -40,6 +117,7 @@
         :mascot-chip-ratio="mascotLoadRatio"
         :mascot-chip-has-team="mascotChipHasTeam"
         :mascot-chip-playback="mascotChipPlayback"
+        hide-pack-chip
         phase="play"
         @ready="onStageReady"
         @submitted="onSubmitted"
@@ -52,31 +130,6 @@
     <div v-else>
       <div class="op-glow" :class="{ 'is-stage': showWaitingRoom || showBreak }" aria-hidden="true" />
       <div class="op-inner" :class="{ 'is-wait': showWaitingRoom || showBreak }">
-        <div class="op-player-bar">
-          <RoleSwitchChip
-            :event-id="eventId"
-            :current="enteredRole"
-            :roles="enterableRoles"
-          />
-          <OpMascotStatusChip
-            :status="mascotPack.status.value"
-            :done="mascotLoadDone"
-            :total="mascotLoadTotal"
-            :ratio="mascotLoadRatio"
-            :has-team="mascotChipHasTeam"
-            :last-playback="mascotChipPlayback"
-            @download="forceMascotDownload"
-          />
-          <button
-            type="button"
-            class="op-player-close"
-            aria-label="Bezárás"
-            @click="closePanel"
-          >
-            <q-icon name="close" size="22px" />
-          </button>
-        </div>
-
         <section v-if="!showWaitingRoom && !showBreak" class="manage-panel">
           <div class="manage-panel__brand">
             <img :src="brand.wordmark" alt="Olimpub" />
@@ -183,10 +236,18 @@ import {
 import { resolveOpMediaUrl } from '../opMediaCache';
 import { useOpLiveResync } from '../useOpLiveResync';
 import { mosaicTrace, mosaicTraceEqId, mosaicTraceStateVersion } from '../opMosaicTrace';
+import { opTrace } from '../opTrace';
 import { useOpMascotPack, type OpMascotPackStatusExtended } from '../useOpMascotPack';
 import type { OpMascotPlaybackOutcome } from '../components/OpMascotVideo.vue';
 import { verdictFromRatio } from '../opLocalGrade';
-import { eventLiveJoinDenied } from 'src/services/signalrService';
+import {
+  connectToEventLive,
+  eventLiveJoinedId,
+  eventLiveJoinDenied,
+  eventLiveState,
+  signalRService,
+} from 'src/services/signalrService';
+import { resolveEventLiveJoin } from 'src/utils/eventEnter';
 import OpPlayerBreak from '../components/OpPlayerBreak.vue';
 import OpPlayerLobby from '../components/OpPlayerLobby.vue';
 import OpPlayerWaitingRoom from '../components/OpPlayerWaitingRoom.vue';
@@ -296,6 +357,8 @@ const enterableRoles = computed(() => {
   if (!e) return [];
   return eventStore.getEnterableRolesForEvent(e.id, e.EventTypeID ?? e.eventTypeId);
 });
+
+const hasMultipleRoles = computed(() => enterableRoles.value.length > 1);
 
 const enteredRole = computed((): EnterableEventRole | null => {
   const roles = enterableRoles.value;
@@ -625,6 +688,16 @@ const lockShown = computed(() => {
   /* A kiesett (rosszul tippelő) csapat Mozaiknál is látja a saját „Helytelen válasz” eredményét. */
   return !mosaicOut.value || isMosaicQuestion(focusedQuestion.value);
 });
+
+/* A kérdés-indítást külön számláló jelzi: ha a StartQuestion után rögtön másik ping jön, a `lastPingAction`
+   figyelő nem látná; a zár törlése viszont mindig kell. */
+watch(
+  () => store.startSeq,
+  () => {
+    if (store.lastPingEventId != null && String(store.lastPingEventId) !== eventId.value) return;
+    clearResultLock();
+  }
+);
 
 watch(
   () => store.lastPingAction,
@@ -1272,7 +1345,8 @@ const skipQuizRead = computed(() => {
   const start = startedAtMs.value;
   if (start == null) return false;
   nowMs.value;
-  return Date.now() - start > QUIZ_READ_MS + 2500;
+  /* `StartedAtUtc` szerveridő: a helyi „most”-ot a szerver szerinti időre váltjuk. */
+  return Date.now() + store.serverOffsetMs - start > QUIZ_READ_MS + 2500;
 });
 
 /** A Mozaik kérdésnél a QM stage nem küld Op.StartClock-ot, így a StartQuestion ClockPaused=1 értéke
@@ -1309,7 +1383,10 @@ function playRemainingSec() {
   if (game.value.live.ClockPaused && game.value.live.ClockLeftMs != null && answerStartedMs.value != null) {
     return Math.max(0, game.value.live.ClockLeftMs / 1000);
   }
-  return Math.max(0, total - (nowMs.value - started) / 1000);
+  /* A szerver-időbélyeg (AnswerStartedAtUtc / StartedAtUtc) szerver szerinti „most”-hoz képest telik; a helyi
+     tartalék óra (`clockAt`) helyi idő, ahhoz nem kell eltolás. A szerveridő-eltolás 0, amíg nincs ServerUtcNow. */
+  const now = answerStart != null ? nowMs.value + store.serverOffsetMs : nowMs.value;
+  return Math.max(0, total - (now - started) / 1000);
 }
 
 function freezeMosaicClock(leftSec?: number | null) {
@@ -1559,7 +1636,7 @@ watch(
       resetRejoin.value = true;
       return;
     }
-    void refreshLobby();
+    void refreshLobby('reset');
   }
 );
 
@@ -1666,23 +1743,40 @@ watch(
   () => store.pingAt,
   () => {
     if (store.lastPingEventId != null && String(store.lastPingEventId) !== eventId.value) return;
+    /* A kérdés-pingek (indítás, óra, szünet, lezárás, léptetés, szünet-képernyő) nem indítanak 3 GET-es láncot
+       (`/event/join/{uid}`, `/op/current`, `/op/event/{id}`): a kérdést és az órát a ping viszi, a store pedig
+       maga tölt egy `/op/event/{id}`-t (összevonva, jitterrel). A beküldésszámláló ping (SubmitAnswer) sem érinti a
+       lobbyt. A lánc marad: csapat / kapcsolat / reset változás, újracsatlakozás, resync, váróterem-képernyők. */
     if (
       store.lastPingAction === 'Op.MosaicBuzz' ||
       store.lastPingAction === 'Op.PauseQuestion' ||
       store.lastPingAction === 'Op.MosaicJudge' ||
       store.lastPingAction === 'Op.CastDisplay' ||
       store.lastPingAction === 'Op.React' ||
-      store.lastPingAction === 'Op.Presence'
+      store.lastPingAction === 'Op.Presence' ||
+      store.lastPingAction === 'Op.StartQuestion' ||
+      store.lastPingAction === 'Op.StartClock' ||
+      store.lastPingAction === 'Op.StopQuestion' ||
+      store.lastPingAction === 'Op.NextQuestion' ||
+      store.lastPingAction === 'Op.ReopenQuestion' ||
+      store.lastPingAction === 'Op.ShowInterlude' ||
+      store.lastPingAction === 'Op.SubmitAnswer'
     ) {
       return;
     }
-    if (lobbyInFlight) return;
-    void refreshLobby();
+    if (lobbyInFlight) {
+      opTrace('refreshLobby dropped (lobbyInFlight)', {
+        eventId: eventId.value,
+        reason: `ping ${store.lastPingAction}`,
+      });
+      return;
+    }
+    void refreshLobby(`ping ${store.lastPingAction}`);
   }
 );
 
 watch(showQuestionStage, (on, was) => {
-  if (was && !on) void refreshLobby();
+  if (was && !on) void refreshLobby('question stage closed');
 });
 
 watch(
@@ -1694,20 +1788,27 @@ watch(
   { immediate: true }
 );
 
-function closePanel() {
-  void router.replace({ path: `/event/${eventId.value}` });
-}
-
-async function refreshLobby() {
+async function refreshLobby(reason = 'direct') {
   /* Reset után nincs tagság: nem pingeljük a szervert (nincs újrapróbálás, nincs hibaspam). */
   if (resetRejoin.value) return;
-  if (lobbyInFlight) return;
+  if (lobbyInFlight) {
+    opTrace('refreshLobby dropped (lobbyInFlight)', { eventId: eventId.value, reason });
+    return;
+  }
   lobbyInFlight = true;
+  const lobbyT0 = opTrace('refreshLobby start', { eventId: eventId.value, reason });
+  let stepAt = lobbyT0;
+  const lobbyStep = (step: string, extra: Record<string, unknown> = {}) => {
+    const now = Date.now();
+    opTrace(`refreshLobby ${step}`, { eventId: eventId.value, reason, stepMs: now - stepAt, totalMs: now - lobbyT0, ...extra });
+    stepAt = now;
+  };
   try {
     const uid = pickEventUid(dbEvent.value);
     if (uid) {
       try {
         const preview = await fetchEventJoinPreview(uid);
+        lobbyStep('join preview done');
         if (preview.EventStatusName) {
           remoteStatusName.value = preview.EventStatusName;
           if (numericEventId.value != null) {
@@ -1725,6 +1826,7 @@ async function refreshLobby() {
     }
     try {
       const current = await fetchOpCurrent();
+      lobbyStep('op current done');
       if (current && String(current.eventId) === eventId.value) {
         remoteStatusName.value = current.statusName || remoteStatusName.value;
         await applyFetchedOpCurrent(current);
@@ -1735,13 +1837,16 @@ async function refreshLobby() {
     try {
       await store.loadGame(eventId.value);
       accessDenied.value = null;
+      lobbyStep('loadGame done');
     } catch (error) {
       const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
       if (status === 401 || status === 403) accessDenied.value = status;
+      lobbyStep('loadGame failed', { status: status ?? null });
       /* egyéb hibánál a váróterem státusz-szöveggel akkor is kell */
     }
   } finally {
     lobbyInFlight = false;
+    lobbyStep('end');
   }
 }
 
@@ -1756,8 +1861,11 @@ async function onSubmitted(payload: Record<string, unknown>) {
   if (q.ExtraGameId && live.ActiveExtraQuestionID != null && q.id !== live.ActiveExtraQuestionID) return;
   if (!q.ExtraGameId && live.ActiveEventQuestionID != null && q.id !== live.ActiveEventQuestionID) return;
   const cap = Math.max(1, questionWindowSec(q) || 20) * 1000;
-  const started = (q.ExtraGameId ? startedAtMs.value : answerStartedMs.value) ?? clockAt.value;
-  const elapsed = Math.max(0, Date.now() - (started ?? Date.now()));
+  const serverStarted = q.ExtraGameId ? startedAtMs.value : answerStartedMs.value;
+  const started = serverStarted ?? clockAt.value;
+  /* Szerver-időbélyegtől számolt eltelt idő a szerver szerinti „most”-tal (eltolás-kompenzált). */
+  const nowForElapsed = serverStarted != null ? Date.now() + store.serverOffsetMs : Date.now();
+  const elapsed = Math.max(0, nowForElapsed - (started ?? nowForElapsed));
   const eqId = q.id;
   /* Az első beküldés végleges: egyszer már beküldött (vagy a szerver szerint már beküldött) kérdésre nincs újabb küldés. */
   if (submittedEqIds.value.has(eqId) || hasResultLock()) return;
@@ -1893,15 +2001,65 @@ async function onJoinTeam(teamId: number) {
 }
 /* Belépéskor teljes betöltés (kérdések megoldással), utána a GET csak az állapotot kéri (`?scope=live`). */
 store.startPlayerSync(eventId.value);
-useOpLiveResync(
+const { resyncNow } = useOpLiveResync(
   numericEventId,
   () => {
     /* Újracsatlakozás / csend után biztosan teljes szinkron, hogy a lokális kérdéslista friss legyen. */
     store.resetFullSync(eventId.value);
-    return refreshLobby();
+    return refreshLobby('resync');
   },
-  { blocked: () => rejoinNeeded.value }
+  {
+    blocked: () => rejoinNeeded.value,
+    quietMs: () => (showQuestionStage.value ? 10_000 : 30_000),
+  }
 );
+
+const connBusy = ref(false);
+const connActionsOpen = ref(false);
+
+/**
+ * Nincs automatikus „zombi” / stale UI: váróteremben és kérdés közben is normális a ping-csend
+ * (a WebSocket keep-alive nem növeli a pingAt-ot). A useOpLiveResync quiet GET továbbra is fut háttérben.
+ */
+const connState = computed<'live' | 'reconnecting' | 'offline'>(() => {
+  if (rejoinNeeded.value) return 'offline';
+  const state = eventLiveState.value;
+  const id = numericEventId.value;
+  if (state === 'live' && id != null && eventLiveJoinedId.value !== id) return 'reconnecting';
+  return state;
+});
+
+const connLabel = computed(() => {
+  if (connState.value === 'live') return 'Csatlakozva';
+  if (connState.value === 'reconnecting') return 'Újracsatlakozás…';
+  return 'Nincs kapcsolat';
+});
+
+/** Élő hub + join: kompakt zöld sáv. Egyébként nagy CTA (kivéve ha a panel már „újra belépés” állapotban van). */
+const showConnCta = computed(
+  () => connState.value !== 'live' && !rejoinNeeded.value
+);
+
+watch(connState, (s) => {
+  if (s !== 'live') connActionsOpen.value = false;
+});
+
+async function reconnectLive() {
+  if (connBusy.value || resetRejoin.value || rejoinNeeded.value) return;
+  connBusy.value = true;
+  try {
+    resyncNow('conn-banner');
+    await signalRService.resumeFromForeground({ fromNative: true });
+    const join = resolveEventLiveJoin(eventId.value, enteredRole.value, route);
+    if (join && connState.value !== 'live') {
+      await connectToEventLive(join);
+    }
+  } catch {
+    /* a következő resync / watchdog újra próbálja */
+  } finally {
+    connBusy.value = false;
+  }
+}
 
 /**
  * Újracsatlakozás a meglévő belépési folyamattal (nincs új backend hívás, automatikus join sincs):
@@ -1922,7 +2080,7 @@ function rejoin() {
 watch(
   () => String(dbEvent.value?.EventStatusID ?? ''),
   (next, prev) => {
-    if (prev && next && next !== prev) void refreshLobby();
+    if (prev && next && next !== prev) void refreshLobby('event status changed');
   }
 );
 
@@ -1939,12 +2097,34 @@ watch(
 );
 
 onMounted(() => {
+  /* Telefon: a ping utáni GET 0–400 ms véletlen késleltetést kap, hogy az 50–100 telefon ne ugyanabban a ms-ben kérdezzen. */
+  store.setPingReloadJitter(400);
   void store.loadMaster(true);
-  void refreshLobby();
+  void refreshLobby('mounted');
   tick = window.setInterval(() => {
     nowMs.value = Date.now();
   }, 200);
 });
+
+/** Időmérés: mikor és honnan (ping / GET) látta először ez a telefon a futó kérdést. */
+watch(
+  () => (showQuestionStage.value ? focusedQuestion.value?.id ?? null : null),
+  (id) => {
+    if (id == null) return;
+    const live = game.value.live;
+    opTrace('player question shown', {
+      eventId: eventId.value,
+      eventQuestionId: id,
+      stateVersion: live.StateVersion || null,
+      source: store.questionSources[String(id)] ?? 'unknown',
+      lastPingAction: store.lastPingAction || null,
+      answerStartedAtUtc: live.AnswerStartedAtUtc,
+      clockPaused: live.ClockPaused,
+      reading: quizReading.value,
+    });
+  },
+  { immediate: true }
+);
 
 /* Ha a kérdés aktív, de a telefon még nem tud kirajzolni (a GET késve vagy üresen jött, a StartClock ping pedig nem tölt újra),
    addig kérdezzük újra a szervert, amíg a kérdés meg nem jelenik. */
@@ -1978,6 +2158,7 @@ watch(
 onUnmounted(() => {
   if (tick != null) window.clearInterval(tick);
   stopGapPolling();
+  store.setPingReloadJitter(0);
   verdictResolveUnmounted = true;
   cancelVerdictResolve();
   store.stopPlayerSync(eventId.value);
@@ -1989,6 +2170,195 @@ onUnmounted(() => {
   padding: 0;
   min-height: 100vh;
   background: var(--op-page);
+}
+
+.op-player-top {
+  position: sticky;
+  top: 0;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 8px;
+  pointer-events: none;
+}
+
+.op-player-top > * {
+  pointer-events: auto;
+}
+
+.op-player-top__row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.op-player-top__conn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex: none;
+  max-width: 100%;
+}
+
+.op-player-top__row .op-live-conn__chip {
+  flex: none;
+}
+
+.op-player-top__row .op-mascot-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.op-player-top__role {
+  align-self: flex-start;
+}
+
+.op-live-conn {
+  width: 100%;
+}
+
+.op-live-conn__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+  font-size: 0.78rem;
+  font-weight: 750;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.op-live-conn__chip--tap {
+  margin: 0;
+  border: 0;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 8px 14px;
+  font: inherit;
+  text-align: left;
+}
+
+.op-live-conn__chip--tap:hover {
+  background: rgba(52, 211, 153, 0.22);
+}
+
+.op-live-conn__chip--tap[aria-expanded='true'] {
+  background: rgba(52, 211, 153, 0.24);
+}
+
+.op-live-conn__action {
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid rgba(110, 231, 183, 0.35);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #a7f3d0;
+  font-size: 0.95rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.op-live-conn__action:disabled {
+  opacity: 0.85;
+  cursor: wait;
+}
+
+.op-live-conn__cta {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.op-live-conn__cta:disabled {
+  opacity: 0.85;
+  cursor: wait;
+}
+
+.op-live-conn.is-reconnecting .op-live-conn__cta {
+  background: rgba(250, 204, 21, 0.12);
+  border-color: rgba(253, 224, 71, 0.35);
+  color: #fde047;
+}
+
+.op-live-conn.is-offline .op-live-conn__cta {
+  background: rgba(251, 113, 133, 0.14);
+  border-color: rgba(253, 164, 175, 0.4);
+  color: #fda4af;
+}
+
+.op-live-conn__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.op-live-conn__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.op-live-conn.is-reconnecting .op-live-conn__dot {
+  animation: op-conn-pulse 1.1s ease-in-out infinite;
+}
+
+.op-live-conn__label {
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.op-live-conn__hint {
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.35;
+  opacity: 0.92;
+}
+
+.op-live-conn__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  margin-top: 2px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.14);
+  color: inherit;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+@keyframes op-conn-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .op-live-conn.is-reconnecting .op-live-conn__dot {
+    animation: none;
+  }
 }
 
 .op-player-page :deep(.op-play) {
@@ -2007,17 +2377,6 @@ onUnmounted(() => {
   padding-top: 0.75rem;
 }
 
-.op-player-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  margin-bottom: 10px;
-  position: relative;
-  z-index: 2;
-}
-
 .manage-panel {
   position: relative;
   overflow: hidden;
@@ -2028,25 +2387,6 @@ onUnmounted(() => {
   padding: 16px 16px 18px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35), 0 0 40px rgba(245, 185, 66, 0.06);
   margin-bottom: 16px;
-}
-
-.op-player-close {
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #94a3b8;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.op-player-close:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.12);
 }
 
 .manage-panel__brand {
