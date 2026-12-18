@@ -201,14 +201,14 @@
     <button
       type="button"
       class="op-qm__play"
-      :class="{ 'is-next': canNext && !canFinish, 'is-end': canFinish }"
+      :class="{ 'is-next': mainAdvanceStyle && !canFinish, 'is-end': canFinish }"
       :disabled="playMainDisabled"
       :aria-disabled="playMainDisabled"
       :aria-label="playMainAriaLabel"
       @click="onMain"
     >
       <q-icon
-        :name="canFinish ? 'sym_r_check' : canNext ? 'sym_r_arrow_forward' : 'sym_r_play_arrow'"
+        :name="canFinish ? 'sym_r_check' : mainAdvanceStyle ? 'sym_r_arrow_forward' : 'sym_r_play_arrow'"
         size="54px"
       />
       {{ mainLabel }}
@@ -304,6 +304,15 @@
       @update:model-value="(open: boolean) => { if (!open) pendingStep = null; }"
       @confirm="confirmStep"
     />
+    <AppConfirmDialog
+      :model-value="pendingAdvance != null"
+      variant="warning"
+      title="Biztosan folytatod?"
+      :message="pendingAdvanceMessage"
+      ok-label="Folytatás"
+      @update:model-value="(open: boolean) => { if (!open) pendingAdvance = null; }"
+      @confirm="confirmAdvance"
+    />
     <!-- A rétegek a képernyőhöz rögzülnek (body), így a görgetett oldal tetejétől függetlenül az elejük látszik. -->
     <Teleport to="body">
       <div v-if="showResults" class="op-qm__results">
@@ -398,6 +407,7 @@ import { useOlimpubStore } from 'src/stores/olimpub';
 import { readAxiosErrorMessage } from 'src/utils/apiPayload';
 import { opReactGlyph, roundScoringInfo } from '../constants';
 import { mosaicTrace } from '../opMosaicTrace';
+import { opTrace } from '../opTrace';
 import {
   formatOpPenaltySum,
   liveAnswerCountFor,
@@ -567,6 +577,8 @@ const pausedFrom = ref<'read' | 'play' | null>(null);
 const readLeft = ref(0);
 const playLeft = ref(0);
 const jumped = ref(false);
+/** Utolsó kérdés: interlude már kiment a kijelzőre (Op.ShowInterlude) — utána jöhet a Vége. */
+const lastInterludeDone = ref(false);
 const showResults = ref(false);
 const audioEl = ref<HTMLAudioElement | null>(null);
 const audioPlaying = ref(false);
@@ -670,6 +682,16 @@ watch(
 );
 let tickTimer: number | null = null;
 let answerClockSent = false;
+/** Melyik kérdésre (`questionKey()`) küldött EZ a példány Op.StartClock-ot; az attach csak más kérdésnél nullázza az `answerClockSent`-et. */
+let clockSentFor: string | null = null;
+/** Lejárt / lezárt kérdés őre: a `tryAttachToLive` ugyanahhoz a kérdéshez nem csatlakozik vissza, amíg a szerver nem jelez újraindítást. */
+interface ClosedGuard {
+  key: string;
+  startedMs: number | null;
+  answerMs: number | null;
+  stateVersion: number;
+}
+let closedGuard: ClosedGuard | null = null;
 let lastTick = 0;
 let answerGap = 0;
 let runUntil = 0;
@@ -822,6 +844,13 @@ watch(phase, (next, prev) => {
   }
 });
 
+watch(
+  () => questionKey(),
+  () => {
+    lastInterludeDone.value = false;
+  }
+);
+
 function clockText(sec: number) {
   const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
   const whole = Math.floor(safe);
@@ -830,31 +859,78 @@ function clockText(sec: number) {
   return `${min}:${String(rest).padStart(2, '0')}`;
 }
 
+/** Válaszidő / futó kérdés (nem ready, nem read, nem read-szünet). */
+const questionInProgress = computed(() => {
+  if (props.extraGameId === 'EG2') {
+    return phase.value !== 'ready' && phase.value !== 'read';
+  }
+  return (
+    phase.value !== 'ready' &&
+    phase.value !== 'read' &&
+    !(phase.value === 'paused' && pausedFrom.value === 'read')
+  );
+});
+
+/** Természetesen kész a léptetésre (idő lejárt vagy mindenki válaszolt; EG2 / szóbeli szabályok). */
 const canNext = computed(() => {
   if (props.extraGameId === 'EG2') {
     return phase.value === 'done' || (phase.value !== 'ready' && playLeft.value <= 0);
   }
-  const answering =
-    phase.value !== 'ready' &&
-    phase.value !== 'read' &&
-    !(phase.value === 'paused' && pausedFrom.value === 'read');
-  if (!answering) return false;
+  if (!questionInProgress.value) return false;
   /* Szóbeli feladatnál nincs lejárat és beküldés: a kvízmester bármikor léptethet. */
   if (noClock.value) return props.spoken;
   return playLeft.value <= 0 || submitted.value >= roster.value;
 });
+
+const needsEarlyAdvanceConfirm = computed(
+  () => questionInProgress.value && !canNext.value
+);
 const atLastQuestion = computed(() => {
   if (props.questionTotal == null || props.questionTotal <= 0) return Boolean(props.ender);
   return (props.questionIndex || 0) >= props.questionTotal;
 });
+
+/** Ugyanaz a szabály, mint OpQuizmasterHome `projectInterlude` (kvíz / Párbaj, nem színpad, nem szóbeli). */
+const roundSupportsInterlude = computed(() => {
+  if (props.spoken) return false;
+  const code = String(props.roundTypeCode || '').trim().toLowerCase();
+  if (code === 'manual_display') return false;
+  const eg = String(props.extraGameId || '').trim().toUpperCase();
+  if (eg === 'EG2' || eg === 'EG3') return false;
+  if (isExtra()) return Boolean(eg);
+  return code === 'main_quiz' || code === '';
+});
+
+const canLastInterlude = computed(
+  () =>
+    atLastQuestion.value &&
+    questionInProgress.value &&
+    roundSupportsInterlude.value &&
+    !lastInterludeDone.value
+);
+
 const canFinish = computed(() => {
   if (!atLastQuestion.value) return false;
-  if (noClock.value) return phase.value === 'play' || phase.value === 'done' || phase.value === 'paused';
-  return canNext.value;
+  let ready = false;
+  if (noClock.value) ready = phase.value === 'play' || phase.value === 'done' || phase.value === 'paused';
+  else ready = questionInProgress.value;
+  if (!ready) return false;
+  return !roundSupportsInterlude.value || lastInterludeDone.value;
 });
+
+/** Fő gomb „léptetés” kinézet (nyíl, Következő/Folytatás/Vége címke) — nem vár a szigorú canNext-re. */
+const mainAdvanceStyle = computed(
+  () =>
+    canFinish.value ||
+    canLastInterlude.value ||
+    canNext.value ||
+    questionInProgress.value
+);
+
 const mainLabel = computed(() => {
+  if (canLastInterlude.value) return 'Folytatás';
   if (canFinish.value) return 'Vége';
-  if (canNext.value) return isExtra() ? 'Folytatás' : 'Következő';
+  if (questionInProgress.value) return isExtra() ? 'Folytatás' : 'Következő';
   return playLabel.value;
 });
 
@@ -862,7 +938,7 @@ const mainLabel = computed(() => {
 const musicGate = computed(() => {
   if (!showSound.value || musicBypass.value || musicStarted.value) return false;
   if (liveIsThisQuestion()) return false;
-  if (canFinish.value || canNext.value) return false;
+  if (canFinish.value || canNext.value || questionInProgress.value) return false;
   if (phase.value === 'paused') return false;
   return phase.value === 'ready' || phase.value === 'done';
 });
@@ -872,13 +948,18 @@ const playMainDisabled = computed(
     liveBusy.value ||
     Boolean(tipper.value) ||
     musicGate.value ||
-    (!canFinish.value && !canNext.value && phase.value !== 'ready' && phase.value !== 'paused')
+    (!canFinish.value &&
+      !canLastInterlude.value &&
+      !questionInProgress.value &&
+      phase.value !== 'ready' &&
+      phase.value !== 'paused')
 );
 
 const playMainAriaLabel = computed(() => {
   if (musicGate.value) return 'Kérdés indítása zárolva — előbb indítsd el a zenét';
+  if (canLastInterlude.value) return 'Összefoglaló vetítése a kijelzőre';
   if (canFinish.value) return 'Forduló vége';
-  if (canNext.value) return isExtra() ? 'Következő feladat' : 'Következő kérdés';
+  if (questionInProgress.value) return isExtra() ? 'Következő feladat' : 'Következő kérdés';
   if (phase.value === 'paused') return 'Kérdés folytatása';
   return 'Kérdés indítása';
 });
@@ -908,32 +989,72 @@ function emitClock() {
   });
 }
 
+/** A VÁLASZ-óra kezdete (helyi idő). A 3 mp-es `read` fázis nem tartozik bele: olvasás alatt 0. */
 let questionStartedAt = 0;
 let pausedAt = 0;
 
+function qmTraceMeta() {
+  const live = props.eventId ? store.getGame(props.eventId).live : null;
+  return {
+    eventId: props.eventId ?? null,
+    eventQuestionId: props.eventQuestionId ?? null,
+    stateVersion: live?.StateVersion || null,
+    phase: phase.value,
+  };
+}
+
+/** Időmérés: egy HTTP hívás indulása / vége (`httpMs`) a QM oldalon. */
+async function timedHttp<T>(step: string, run: () => Promise<T>): Promise<T> {
+  const startedAt = opTrace(`QM ${step} http start`, qmTraceMeta());
+  try {
+    const result = await run();
+    opTrace(`QM ${step} http end`, { ...qmTraceMeta(), httpMs: Date.now() - startedAt });
+    return result;
+  } catch (error) {
+    opTrace(`QM ${step} http failed`, { ...qmTraceMeta(), httpMs: Date.now() - startedAt });
+    throw error;
+  }
+}
+
+/**
+ * A szerver felé küldött maradék VÁLASZidő. Felolvasás (`read`, szünettel is) alatt a teljes `TimeSec`, mert a válaszidő
+ * még nem indult; futó válaszórát a `runUntil` adja, szünetben a befagyasztott `playLeft`.
+ */
 function answerLeftMs() {
+  if (phase.value === 'read' || (phase.value === 'paused' && pausedFrom.value === 'read')) return answerMs.value;
+  if (phase.value === 'play') return Math.max(0, Math.min(answerMs.value, runUntil - Date.now()));
+  if (phase.value === 'paused') return Math.max(0, Math.min(answerMs.value, playLeft.value));
   if (questionStartedAt) return Math.max(0, answerMs.value - (Date.now() - questionStartedAt));
   return answerMs.value;
 }
 
 function syncPause(hold: boolean) {
   if (!canCallLive() || noClock.value || props.extraGameId === 'EG2') return;
-  void pauseOpQuestion(props.eventId as number, {
-    eventQuestionId: props.eventQuestionId,
-    extraQuestionId: props.extraQuestionId,
-    hold,
-    leftMs: answerLeftMs(),
-  }).catch(() => {
+  const leftMs = answerLeftMs();
+  void timedHttp(hold ? 'PauseQuestion' : 'ResumeQuestion', () =>
+    pauseOpQuestion(props.eventId as number, {
+      eventQuestionId: props.eventQuestionId,
+      extraQuestionId: props.extraQuestionId,
+      hold,
+      leftMs,
+    })
+  ).catch(() => {
     /* a TV helyi Castja megy; a telefon akkor áll, ha a BE is ismeri */
   });
 }
 
 function begin(from: 'read' | 'play') {
+  /* Explicit QM indítás (Start / Reopen kattintás): új futás, az őr és a StartClock-jelző nullázódik. */
+  closedGuard = null;
+  clockSentFor = null;
   answerClockSent = false;
   jumped.value = false;
+  lastInterludeDone.value = false;
   demoSubmitted.value = 0;
   answerGap = 0;
-  questionStartedAt = Date.now();
+  /* Felolvasással indulva a válasz-óra kezdete az `openAnswerClock`-ban áll be (a `read` nem számít a TimeSec-be). */
+  questionStartedAt = from === 'play' ? Date.now() : 0;
+  opTrace('QM begin()', { ...qmTraceMeta(), from });
   tipper.value = null;
   mosaicOutTeams.value = [];
   if (noClock.value) {
@@ -961,7 +1082,7 @@ function begin(from: 'read' | 'play') {
   stopTick();
   tickTimer = window.setInterval(tick, 100);
   emitClock();
-  if (from === 'play') void releaseServerClock();
+  if (from === 'play') void releaseServerClock('begin');
 }
 
 function tick() {
@@ -986,6 +1107,8 @@ function tick() {
     playLeft.value = 0;
     phase.value = 'done';
     stopTick();
+    /* Lejárat-védelem: amíg a szerveren a kérdés még aktív (stopLive fut / a ping+GET újratölt), ne csatlakozzunk vissza. */
+    markQuestionClosed('tick-expired');
     emitClock();
     void stopLive();
   }
@@ -1094,6 +1217,24 @@ function isExtra() {
   return Boolean(props.extraGameId);
 }
 
+function syncLastInterludeFromLive() {
+  if (!props.eventId || !roundSupportsInterlude.value || !atLastQuestion.value) return;
+  const live = store.getGame(props.eventId).live;
+  if (String(live.Screen || '').trim().toLowerCase() !== 'interlude') return;
+  const interludeEq = live.InterludeEventQuestionID;
+  if (interludeEq != null && props.eventQuestionId != null && interludeEq === props.eventQuestionId) {
+    lastInterludeDone.value = true;
+  }
+  if (
+    isExtra() &&
+    props.extraQuestionId != null &&
+    interludeEq != null &&
+    interludeEq === props.extraQuestionId
+  ) {
+    lastInterludeDone.value = true;
+  }
+}
+
 function liveIsThisQuestion() {
   if (!props.eventId || props.eventQuestionId == null) return false;
   const live = store.getGame(props.eventId).live;
@@ -1105,30 +1246,123 @@ function liveIsThisQuestion() {
 
 const joinLiveQuestion = computed(() => liveIsThisQuestion());
 
-function remainingPlayMs() {
-  if (!props.eventId) return answerMs.value;
-  const live = store.getGame(props.eventId).live;
-  if (live.ClockLeftMs != null && live.ClockLeftMs >= 0) return live.ClockLeftMs;
-  const start = parseOpUtcMs(live.StartedAtUtc);
-  if (start == null) return answerMs.value;
-  const read = isExtra() || face.value === 'game' ? 0 : readMs;
-  return Math.max(0, answerMs.value + read - (Date.now() - start));
+/** A kérdés azonosítója a lejárat-őrhöz és a StartClock-jelzőhöz (rendes kérdés / extra kérdés). */
+function questionKey() {
+  return `${props.eventQuestionId ?? ''}|${props.extraQuestionId ?? ''}`;
 }
 
-function attachFromLive() {
+/**
+ * A szerver szerinti maradék VÁLASZidő és a forrása.
+ * - Futó szerver-óra (`ClockPaused` hamis + `AnswerStartedAtUtc`): `TimeSec*1000 - (szerver-most - AnswerStartedAtUtc)`.
+ *   A `ClockLeftMs` futás közben a TELJES idő marad (csak pauzakor csökken), ezért ott nem használható.
+ * - Pauzált óra: `ClockLeftMs`.
+ * - Tartalék: a kérdés `StartedAtUtc`-jétől számolva (kvíznél +3 mp felolvasás).
+ * Mindig 0..answerMs közé szorítva: lejárt idő -> 0, soha nem nagyobb a teljes időnél.
+ */
+function computeRemainingPlay(): { ms: number; source: string } {
+  const total = answerMs.value;
+  if (!props.eventId) return { ms: total, source: 'no-event' };
+  const live = store.getGame(props.eventId).live;
+  const clamp = (value: number) => Math.max(0, Math.min(total, value));
+  const serverNow = Date.now() + store.serverOffsetMs;
+  const answerStart = parseOpUtcMs(live.AnswerStartedAtUtc);
+  if (!live.ClockPaused && answerStart != null) {
+    return { ms: clamp(total - (serverNow - answerStart)), source: 'server-running-AnswerStartedAtUtc' };
+  }
+  if (live.ClockPaused && live.ClockLeftMs != null && live.ClockLeftMs >= 0) {
+    return { ms: clamp(live.ClockLeftMs), source: 'paused-ClockLeftMs' };
+  }
+  const start = parseOpUtcMs(live.StartedAtUtc);
+  if (start == null) return { ms: total, source: 'no-start-timestamp' };
+  const read = isExtra() || face.value === 'game' ? 0 : readMs;
+  return { ms: clamp(total + read - (serverNow - start)), source: 'StartedAtUtc-fallback' };
+}
+
+function remainingPlayMs() {
+  return computeRemainingPlay().ms;
+}
+
+/** Lejárt / lezárt kérdés megjegyzése: ugyanahhoz a kérdéshez nincs automatikus visszacsatlakozás. */
+function markQuestionClosed(reason: string) {
+  if (!props.eventId) return;
+  const live = store.getGame(props.eventId).live;
+  closedGuard = {
+    key: questionKey(),
+    startedMs: parseOpUtcMs(live.StartedAtUtc),
+    answerMs: parseOpUtcMs(live.AnswerStartedAtUtc),
+    stateVersion: live.StateVersion || 0,
+  };
+  opTrace('QM attach decision', {
+    ...qmTraceMeta(),
+    decision: 'expired-guard-set',
+    reason,
+    guardKey: closedGuard.key,
+    guardStartedMs: closedGuard.startedMs,
+    guardAnswerMs: closedGuard.answerMs,
+    guardStateVersion: closedGuard.stateVersion,
+  });
+}
+
+function clearClosedGuard(reason: string) {
+  if (!closedGuard) return;
+  opTrace('QM attach decision', { ...qmTraceMeta(), decision: 'expired-guard-cleared', reason, guardKey: closedGuard.key });
+  closedGuard = null;
+}
+
+/** Igaz, ha a lejárat-őr tiltja az újracsatlakozást (a szerver nem jelzett új indítást ugyanerre a kérdésre). */
+function closedGuardBlocks(): boolean {
+  const guard = closedGuard;
+  if (!guard) return false;
+  if (guard.key !== questionKey()) {
+    clearClosedGuard('other-question');
+    return false;
+  }
+  if (!props.eventId) return false;
+  const live = store.getGame(props.eventId).live;
+  const answerMs0 = parseOpUtcMs(live.AnswerStartedAtUtc);
+  const startedMs0 = parseOpUtcMs(live.StartedAtUtc);
+  const newerAnswer = answerMs0 != null && (guard.answerMs == null || answerMs0 > guard.answerMs);
+  const newerStart = startedMs0 != null && (guard.startedMs == null || startedMs0 > guard.startedMs);
+  if (newerAnswer || newerStart) {
+    clearClosedGuard(newerAnswer ? 'newer-AnswerStartedAtUtc' : 'newer-StartedAtUtc');
+    return false;
+  }
+  return true;
+}
+
+function attachFromLive(origin = 'direct') {
   started.value = true;
   stoppedOnServer.value = false;
   jumped.value = false;
   demoSubmitted.value = 0;
-  answerClockSent = false;
+  /* Ha EZ a példány már küldött StartClock-ot erre a kérdésre, a jelző marad (nincs második küldés). */
+  if (clockSentFor !== questionKey()) answerClockSent = false;
   tipper.value = null;
   if (!props.eventId) return;
   const live = store.getGame(props.eventId).live;
-  const left = remainingPlayMs();
+  const remaining = computeRemainingPlay();
+  const left = remaining.ms;
   const startedAt = parseOpUtcMs(live.StartedAtUtc);
-  const sinceStart = startedAt != null ? Date.now() - startedAt : Number.POSITIVE_INFINITY;
+  const sinceStart = startedAt != null ? Date.now() + store.serverOffsetMs - startedAt : Number.POSITIVE_INFINITY;
   const quizRead = !isExtra() && face.value !== 'game';
+  const decide = (decision: string) =>
+    opTrace('QM attach decision', {
+      ...qmTraceMeta(),
+      ok: true,
+      decision,
+      origin,
+      source: remaining.source,
+      remainingMs: left,
+      clockPaused: live.ClockPaused,
+      clockLeftMs: live.ClockLeftMs,
+      answerStartedAtUtc: live.AnswerStartedAtUtc,
+      startedAtUtc: live.StartedAtUtc,
+      sinceStartMs: Number.isFinite(sinceStart) ? sinceStart : null,
+      answerMs: answerMs.value,
+      serverOffsetMs: store.serverOffsetMs,
+    });
   if (live.ClockPaused && quizRead && sinceStart >= 0 && sinceStart < readMs) {
+    decide('attach-read');
     playLeft.value = answerMs.value;
     readLeft.value = Math.max(0, readMs - sinceStart);
     phase.value = 'read';
@@ -1137,15 +1371,26 @@ function attachFromLive() {
     runUntil = Date.now() + readLeft.value;
     lastTick = Date.now();
     stopTick();
+    /* A read -> play átmenetet (és az Op.StartClock-ot) a `tick` -> `openAnswerClock` küldi. */
     if (!noClock.value) tickTimer = window.setInterval(tick, 100);
     emitClock();
     return;
   }
   if (live.ClockPaused && quizRead && left >= answerMs.value - 500) {
-    void openAnswerClock(Date.now());
+    /* A szerveren a válasz-óra még nem indult, a felolvasás ideje letelt / szünetelt: tisztán újracsatlakozásból NEM
+       küldünk Op.StartClock-ot. Olvasás-szünetben maradunk; a Folytatás a rendes read -> play útvonalat futtatja. */
+    decide('attach-paused-read-no-startclock');
+    playLeft.value = answerMs.value;
+    readLeft.value = readMs;
+    phase.value = 'paused';
+    pausedFrom.value = 'read';
+    pausedAt = Date.now();
+    runUntil = 0;
+    stopTick();
     return;
   }
   if (live.ClockPaused) {
+    decide('attach-paused-play');
     playLeft.value = left;
     readLeft.value = 0;
     phase.value = 'paused';
@@ -1156,13 +1401,17 @@ function attachFromLive() {
     return;
   }
   if (left <= 0) {
+    decide('attach-expired-done');
     playLeft.value = 0;
     readLeft.value = 0;
     phase.value = 'done';
     runUntil = 0;
     stopTick();
+    markQuestionClosed('attach-expired');
+    syncLastInterludeFromLive();
     return;
   }
+  decide('attach-play');
   playLeft.value = left;
   readLeft.value = 0;
   phase.value = 'play';
@@ -1175,13 +1424,29 @@ function attachFromLive() {
   if (!noClock.value) tickTimer = window.setInterval(tick, 100);
 }
 
-function tryAttachToLive() {
-  if (liveBusy.value) return;
+function tryAttachToLive(origin = 'unknown') {
   if (!liveIsThisQuestion()) return;
-  if (phase.value === 'play' || phase.value === 'read' || (phase.value === 'paused' && pausedFrom.value === 'play')) {
-    return;
+  const skip = (reason: string) => {
+    const remaining = computeRemainingPlay();
+    opTrace('QM attach decision', {
+      ...qmTraceMeta(),
+      ok: false,
+      decision: 'skip',
+      reason,
+      origin,
+      source: remaining.source,
+      remainingMs: remaining.ms,
+    });
+  };
+  /* A `stopLive` / egy másik hívás közben a szerver még az „aktív” kérdést mutatja: nem csatlakozunk vissza. */
+  if (liveBusy.value || stopInFlight) return skip(liveBusy.value ? 'liveBusy' : 'stopInFlight');
+  /* A saját állapot a mérvadó: futó / szünetelő órát (olvasás alatti szünetet is) a visszhang-ping vagy egy GET
+     nem írhat át (a `ClockPaused` alapján az `attachFromLive` az olvasás-szünetből `read`-et / `play`-t csinálna). */
+  if (phase.value === 'play' || phase.value === 'read' || phase.value === 'paused') {
+    return skip(`running-phase:${phase.value}`);
   }
-  attachFromLive();
+  if (closedGuardBlocks()) return skip('expired-guard');
+  attachFromLive(origin);
 }
 
 function canCallLive() {
@@ -1210,9 +1475,12 @@ async function stopLive() {
   if (stopInFlight) return stopInFlight;
   stopInFlight = (async () => {
     try {
-      await stopOpQuestion(props.eventId as number, {
-        eventQuestionId: props.eventQuestionId as number,
-      });
+      opTrace('QM click/auto StopQuestion', qmTraceMeta());
+      await timedHttp('StopQuestion', () =>
+        stopOpQuestion(props.eventId as number, {
+          eventQuestionId: props.eventQuestionId as number,
+        })
+      );
       stoppedOnServer.value = true;
       return null;
     } catch (error) {
@@ -1227,13 +1495,21 @@ async function stopLive() {
 }
 
 /** A 3 mp felolvasás után a válaszidő magától indul, a telefonok az Op.StartClock-ra nyitnak. */
-async function releaseServerClock() {
-  if (!canCallLive() || isExtra() || answerClockSent) return;
+async function releaseServerClock(from: 'begin' | 'openAnswerClock' | 'attach') {
+  if (!canCallLive() || isExtra() || answerClockSent) {
+    if (canCallLive() && !isExtra()) opTrace('QM StartClock skipped', { ...qmTraceMeta(), from, reason: 'already-sent' });
+    return;
+  }
   answerClockSent = true;
+  clockSentFor = questionKey();
+  opTrace('QM StartClock send', { ...qmTraceMeta(), from });
   const error = await runLive('Az óra nem indult.', () =>
-    startOpClock(props.eventId as number, props.eventQuestionId as number)
+    timedHttp('StartClock', () => startOpClock(props.eventId as number, props.eventQuestionId as number))
   );
-  if (error) answerClockSent = false;
+  if (error) {
+    answerClockSent = false;
+    clockSentFor = null;
+  }
 }
 
 async function openAnswerClock(now: number) {
@@ -1244,11 +1520,14 @@ async function openAnswerClock(now: number) {
   pausedAt = 0;
   playLeft.value = answerMs.value;
   runUntil = now + answerMs.value;
+  /* A válasz-óra kezdete: innen számít a szerver felé küldött maradék idő (a felolvasás nem). */
+  questionStartedAt = now;
+  opTrace('QM openAnswerClock', { ...qmTraceMeta(), answerMs: answerMs.value, readLateMs: Date.now() - now });
   lastTick = now;
   stopTick();
   if (!noClock.value) tickTimer = window.setInterval(tick, 100);
   emitClock();
-  await releaseServerClock();
+  await releaseServerClock('openAnswerClock');
 }
 
 function resumeAfterHold() {
@@ -1272,17 +1551,24 @@ async function start() {
   if (liveBusy.value) return;
   if (musicGate.value) return;
   if (phase.value === 'paused' && pausedFrom.value) {
+    const resumedFrom = pausedFrom.value;
+    opTrace('QM click Resume', { ...qmTraceMeta(), resumedFrom });
     resumeAfterHold();
-    if (props.extraGameId !== 'EG2') syncPause(false);
+    /* Felolvasás alatti szünet vége: a válaszóra még nem indult, a folytatást az `openAnswerClock` → Op.StartClock
+       adja. Hold=false ping itt a TV-t / telefonokat idő előtt `play`-be vinné (kettős újraindítás). */
+    if (props.extraGameId !== 'EG2' && resumedFrom !== 'read') syncPause(false);
     return;
   }
   if (phase.value !== 'ready' && phase.value !== 'done') return;
+  opTrace('QM click StartQuestion', qmTraceMeta());
   if (canCallLive()) {
     const error = await runLive('A kérdés nem indult.', () =>
-      startOpQuestion(props.eventId as number, {
-        eventQuestionId: props.eventQuestionId as number,
-        roundId: props.roundId,
-      })
+      timedHttp('StartQuestion', () =>
+        startOpQuestion(props.eventId as number, {
+          eventQuestionId: props.eventQuestionId as number,
+          roundId: props.roundId,
+        })
+      )
     );
     if (error) return;
     stoppedOnServer.value = false;
@@ -1292,6 +1578,7 @@ async function start() {
 
 function pause() {
   if (phase.value !== 'read' && phase.value !== 'play') return;
+  opTrace('QM click Pause', qmTraceMeta());
   const left = Math.max(0, runUntil - Date.now());
   if (phase.value === 'read') readLeft.value = left;
   else playLeft.value = left;
@@ -1318,6 +1605,18 @@ const canStep = computed(
     props.questionTotal > 1
 );
 const pendingStep = ref<-1 | 1 | null>(null);
+type PendingAdvanceKind = 'next' | 'interlude' | 'finish';
+const pendingAdvance = ref<PendingAdvanceKind | null>(null);
+
+const pendingAdvanceMessage = computed(() => {
+  const parts: string[] = [];
+  if (!noClock.value && playLeft.value > 0) parts.push('Még fut a válaszidő.');
+  if (roster.value > 0 && submitted.value < roster.value) {
+    parts.push('Nem mindenki adott még választ.');
+  }
+  const detail = parts.length ? parts.join(' ') : 'A kérdés még nem ért véget.';
+  return `${detail} Ha folytatod, a kérdés lezárul.`;
+});
 
 function askStep(direction: -1 | 1) {
   if (liveBusy.value) return;
@@ -1353,10 +1652,13 @@ async function doStep(direction: -1 | 1) {
 async function repeat() {
   if (liveBusy.value || (phase.value === 'ready' && !questionPlayed.value)) return;
   if (canCallLive() && !isExtra()) {
+    opTrace('QM click ReopenQuestion', qmTraceMeta());
     const error = await runLive('A kérdés újranyitása nem sikerült.', () =>
-      reopenOpQuestion(props.eventId as number, {
-        eventQuestionId: props.eventQuestionId as number,
-      })
+      timedHttp('ReopenQuestion', () =>
+        reopenOpQuestion(props.eventId as number, {
+          eventQuestionId: props.eventQuestionId as number,
+        })
+      )
     );
     if (error) return;
     stoppedOnServer.value = false;
@@ -1364,13 +1666,37 @@ async function repeat() {
   begin(face.value === 'game' || isExtra() ? 'play' : 'read');
 }
 
+function confirmAdvance() {
+  const kind = pendingAdvance.value;
+  pendingAdvance.value = null;
+  if (!kind) return;
+  if (kind === 'finish') void leaveToList();
+  else void jump();
+}
+
 function onMain() {
   if (canFinish.value) {
+    if (needsEarlyAdvanceConfirm.value) {
+      pendingAdvance.value = 'finish';
+      return;
+    }
     void leaveToList();
+    return;
+  }
+  if (canLastInterlude.value) {
+    if (needsEarlyAdvanceConfirm.value) {
+      pendingAdvance.value = 'interlude';
+      return;
+    }
+    void jump();
     return;
   }
   if (canNext.value) {
     void jump();
+    return;
+  }
+  if (questionInProgress.value) {
+    pendingAdvance.value = 'next';
     return;
   }
   if (musicGate.value) return;
@@ -1386,6 +1712,7 @@ async function leaveToList(): Promise<boolean> {
   stopTick();
   if (wasStarted) {
     phase.value = 'done';
+    markQuestionClosed('leave');
     const stopError = await stopLive();
     if (stopError) return false;
   }
@@ -1416,9 +1743,10 @@ function openResults() {
 }
 
 async function jump() {
-  if (liveBusy.value || !canNext.value) return;
+  if (liveBusy.value) return;
   stopTick();
   phase.value = 'done';
+  markQuestionClosed('jump');
   if (props.eventId && isExtra()) {
     const stopError = await stopLive();
     if (stopError) return;
@@ -1427,6 +1755,7 @@ async function jump() {
     if (stopError) return;
   }
   jumped.value = true;
+  if (atLastQuestion.value && roundSupportsInterlude.value) lastInterludeDone.value = true;
   emit('advance');
 }
 
@@ -1622,6 +1951,7 @@ function applyMosaicJudge(correct: boolean, who: { teamId: number | null }) {
     phase.value = 'done';
     playLeft.value = 0;
     pausedFrom.value = null;
+    markQuestionClosed('mosaic-judge-correct');
     emitClock();
     return;
   }
@@ -1678,7 +2008,7 @@ async function judge(correct: boolean) {
 
 onMounted(() => {
   void loadTeams();
-  tryAttachToLive();
+  tryAttachToLive('mount');
 });
 
 watch(
@@ -1705,7 +2035,7 @@ watch(
   () => (props.eventId ? store.getGame(props.eventId).loadedAt : 0),
   () => {
     if (props.eventId) teams.value = teamsFromStore();
-    tryAttachToLive();
+    tryAttachToLive('store-loadedAt');
   }
 );
 
@@ -1720,7 +2050,16 @@ watch(
       store.lastPingAction === 'Op.ReopenQuestion' ||
       store.lastPingAction === 'Op.PauseQuestion'
     ) {
-      tryAttachToLive();
+      /* Újraindítást jelző ping (Start / Reopen / Next): ha a szerver újabb StateVersion-nel ugyanezt a kérdést aktívnak
+         mutatja, a lejárat-őr feloldódik (egy másik QM felület ReopenQuestion-je is legitim újranyitás). */
+      const restart =
+        store.lastPingAction !== 'Op.PauseQuestion' &&
+        closedGuard != null &&
+        props.eventId != null &&
+        liveIsThisQuestion() &&
+        (store.getGame(props.eventId).live.StateVersion || 0) > closedGuard.stateVersion;
+      if (restart) clearClosedGuard(`restart-ping:${store.lastPingAction}`);
+      tryAttachToLive(`ping:${store.lastPingAction}`);
     }
   }
 );
@@ -1729,6 +2068,7 @@ watch(
   () => props.sortLabel,
   (next, prev) => {
     if (!started.value || !prev || next === prev) return;
+    closedGuard = null;
     stopTick();
     phase.value = 'ready';
     pausedFrom.value = null;

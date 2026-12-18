@@ -1338,7 +1338,22 @@ watch(stageImageUrl, (url) => {
   if (!url || !props.eventId || !fromLive.value) return;
   const prev = lastPublishedCommand.value;
   if (!prev || prev.face !== 'question' || prev.mediaUrl === url) return;
-  const patched: OpDisplayCommand = { ...prev, mediaUrl: url };
+  /* A kép-pótló újracast a KÖZBEN megváltozott óraállapotot nem írhatja vissza: a régi `clock*` mezők egy már
+     futó óránál a TV-n újraindítanák a visszaszámlálást. A legfrissebb óra (`lastClock`, a stage minden
+     fázisváltáskor ezt küldi) kerül bele; ha az ismeretlen, de a publikált cast óra-fázisban volt, nincs újracast
+     (a kijelző a képet maga is feloldja az ImageKey-ből). */
+  const clockRunning = prev.clockPhase === 'read' || prev.clockPhase === 'play' || prev.clockPhase === 'paused';
+  if (!lastClock && clockRunning) return;
+  const latestClock = lastClock
+    ? {
+        clockPhase: lastClock.phase,
+        clockTotalMs: lastClock.totalMs,
+        clockLeftMs: lastClock.leftMs,
+        clockEndsAt: lastClock.endsAt,
+        clockHold: Boolean(lastClock.hold),
+      }
+    : {};
+  const patched: OpDisplayCommand = { ...prev, ...latestClock, mediaUrl: url };
   lastPublishedCommand.value = patched;
   void castOpDisplay(props.eventId, commandToCastPayload(patched)).catch(() => undefined);
 });
@@ -2200,6 +2215,13 @@ function castMosaicClock(
     stateVersion: traceBuzz?.stateVersion ?? null,
     sinceBuzzPingMs: traceBuzz?.receivedAt ? Date.now() - traceBuzz.receivedAt : null,
   });
+  const playRunning = clock.phase === 'play' && !hold;
+  const tipPayload =
+    clock.tipName?.trim()
+      ? { TipName: clock.tipName.trim(), TipTeam: clock.tipTeam?.trim() || '' }
+      : playRunning
+        ? { TipName: '', TipTeam: '' }
+        : {};
   void castOpDisplay(props.eventId, {
     Face: 'question',
     Kind: 'game',
@@ -2209,8 +2231,7 @@ function castMosaicClock(
     ClockLeftMs: Math.max(0, Math.round(clock.leftMs)),
     ClockTotalMs: Math.max(0, Math.round(clock.totalMs)),
     ClockEndsAt: hold ? 0 : Math.round(clock.endsAt || 0),
-    TipName: clock.tipName || '',
-    TipTeam: clock.tipTeam || '',
+    ...tipPayload,
     MosaicBlocked: hold,
     MosaicOutTeamIds: clock.outTeamIds || [],
   })

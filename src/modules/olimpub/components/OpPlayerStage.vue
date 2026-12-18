@@ -11,7 +11,7 @@
       <span v-if="questionTotal > 0" class="op-play__qcount">{{ questionNo }}. kérdés / {{ questionTotal }}</span>
       <small v-if="face === 'game'">Csak a leggyorsabb helyes kap pontot.</small>
     </p>
-    <div v-if="mascotChipHasTeam" class="op-play__pack-chip">
+    <div v-if="mascotChipHasTeam && !hidePackChip" class="op-play__pack-chip">
       <OpMascotStatusChip
         compact
         :status="mascotChipStatus"
@@ -236,7 +236,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { opTrace } from '../opTrace';
 import {
   isNoOptionsType,
   normalizeOpTypeCode,
@@ -285,6 +286,8 @@ const props = withDefaults(
     mascotChipRatio?: number;
     mascotChipHasTeam?: boolean;
     mascotChipPlayback?: { outcome: OpMascotPlaybackOutcome; reason?: string } | null;
+    /** A szülő oldal sticky státuszsávjában van az animáció-chip. */
+    hidePackChip?: boolean;
   }>(),
   {
     mediaUrl: null,
@@ -315,6 +318,7 @@ const props = withDefaults(
     mascotChipRatio: 0,
     mascotChipHasTeam: false,
     mascotChipPlayback: null,
+    hidePackChip: false,
   }
 );
 
@@ -759,6 +763,15 @@ watch(
   }
 );
 
+onMounted(() => {
+  /* Időmérés: a kérdésoldal mikor épült fel ezen a telefonon (a `key` kérdésenként stabil, így újraépülés = új kérdés). */
+  opTrace('OpPlayerStage mounted', {
+    prompt: (props.question?.prompt || '').slice(0, 40),
+    timeSec: props.question?.timeSec ?? null,
+    holdRead: props.holdRead,
+    remainingSec: props.remainingSec ?? null,
+  });
+});
 onUnmounted(stopIntro);
 </script>
 

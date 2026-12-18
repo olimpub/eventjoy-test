@@ -351,6 +351,18 @@ export function castCarriesTip(raw: unknown): boolean {
   return ['TipName', 'tipName', 'MosaicTipName', 'mosaicTipName'].some((key) => key in src);
 }
 
+/**
+ * A Cast / ping tippelő mezői. `carries` = a kulcs jelen van (üres érték = szándékos „nincs tippelő”);
+ * vékony pingnél `carries` false, és a hívó tartsa meg a korábbi tippelőt.
+ */
+export function castTipFields(raw: unknown): { carries: boolean; name: string; team: string } {
+  const src = flattenCast(raw);
+  const carries = castCarriesTip(raw);
+  const name = String(src.TipName ?? src.tipName ?? src.MosaicTipName ?? src.mosaicTipName ?? '').trim();
+  const team = String(src.TipTeam ?? src.tipTeam ?? src.MosaicTipTeam ?? src.mosaicTipTeam ?? '').trim();
+  return { carries, name, team: name ? team : '' };
+}
+
 export interface OpNextCue {
   no: number;
   total: number;
